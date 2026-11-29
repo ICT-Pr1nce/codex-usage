@@ -59,6 +59,15 @@ struct HttpSession {
     HINTERNET value=nullptr;
     bool notify=false;
 
+    bool Open(const wchar_t* agent){
+        if(!drained.value)return false;
+        value=WinHttpOpen(agent,WINHTTP_ACCESS_TYPE_NO_PROXY,WINHTTP_NO_PROXY_NAME,
+            WINHTTP_NO_PROXY_BYPASS,WINHTTP_FLAG_ASYNC);
+        if(!value)return false;
+        notify=WinHttpSetOption(value,WINHTTP_OPTION_UNLOAD_NOTIFY_EVENT,&drained.value,sizeof(drained.value))!=FALSE;
+        return notify && WinHttpSetStatusCallback(value,HttpCallback,WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS,0)!=WINHTTP_INVALID_STATUS_CALLBACK;
+    }
+
     ~HttpSession(){
         if(value)WinHttpCloseHandle(value);
         if(notify)WaitForSingleObject(drained.value,INFINITE);
@@ -297,13 +306,7 @@ inline HttpResult Post(HANDLE cancel,const wchar_t* host,const wchar_t* endpoint
     // Capture the failure before RAII closes the handles.
     auto fail=[&](DWORD error){result.error=error;return std::move(result);};
     if(!session.drained.value || !pac.ready.value || !requestCompletion.ready.value)return fail(ERROR_NOT_ENOUGH_MEMORY);
-    session.value=WinHttpOpen(UserAgent(cancel).c_str(),WINHTTP_ACCESS_TYPE_NO_PROXY,
-        WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,WINHTTP_FLAG_ASYNC);
-    if(!session.value)return fail(GetLastError());
-    session.notify=WinHttpSetOption(session.value,WINHTTP_OPTION_UNLOAD_NOTIFY_EVENT,
-        &session.drained.value,sizeof(session.drained.value))!=FALSE;
-    if(!session.notify || !WinHttpSetTimeouts(session.value,timeout,timeout,timeout,timeout) ||
-       WinHttpSetStatusCallback(session.value,HttpCallback,WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS,0)==WINHTTP_INVALID_STATUS_CALLBACK)
+    if(!session.Open(UserAgent(cancel).c_str()) || !WinHttpSetTimeouts(session.value,timeout,timeout,timeout,timeout))
         return fail(GetLastError());
     auto proxy=ResolveProxy(session.value,url.c_str(),host,proxyOptions,systemProxy.config,pac,cancel);
     result.proxySource=proxy.source;
@@ -369,6 +372,63 @@ inline QueryResult Failure(ULONGLONG started,const char* reason,const HttpResult
     return {{},state,message};
 }
 
+// CreateProcess needs a sorted, double-NUL-terminated Unicode environment.
+// Copy from a snapshot so simultaneous Codex queries keep the host environment.
+inline std::vector<wchar_t> CliEnvironment(const wchar_t* inherited,std::wstring address,std::wstring bypass){
+    std::vector<std::wstring> entries;
+    for(auto p=inherited;*p;p+=wcslen(p)+1){
+        std::wstring_view entry(p);
+        auto name=entry.substr(0,entry.find(L'='));
+        if(!EqualProxyName(name,L"HTTPS_PROXY") && !EqualProxyName(name,L"HTTP_PROXY") &&
+           !EqualProxyName(name,L"ALL_PROXY") && !EqualProxyName(name,L"NO_PROXY"))
+            entries.emplace_back(entry);
+    }
+    if(!address.empty()){
+        if(address.find(L"://")==address.npos)address.insert(0,L"http://");
+        entries.push_back(L"HTTPS_PROXY="+address);
+    }
+    if(!bypass.empty())entries.push_back(L"NO_PROXY="+bypass);
+    std::sort(entries.begin(),entries.end(),[](const auto& a,const auto& b){
+        const auto nameLength=[](const std::wstring& entry){return static_cast<int>(entry.find(L'=',1));};
+        return CompareStringOrdinal(a.data(),nameLength(a),b.data(),nameLength(b),TRUE)==CSTR_LESS_THAN;
+    });
+    std::vector<wchar_t> block;
+    for(const auto& entry:entries)block.insert(block.end(),entry.c_str(),entry.c_str()+entry.size()+1);
+    if(block.empty())block.push_back(0);
+    block.push_back(0);
+    return block;
+}
+
+inline bool CliProxyEnvironment(HANDLE cancel,std::vector<wchar_t>& block){
+    SystemProxy proxy;
+    const auto& config=proxy.config;
+    if(!config.fAutoDetect && !config.lpszAutoConfigUrl && !config.lpszProxy)return true;
+    constexpr const wchar_t* hosts[]={L"oauth2.googleapis.com",L"daily-cloudcode-pa.googleapis.com"};
+    constexpr const wchar_t* urls[]={L"https://oauth2.googleapis.com/token",
+        L"https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels"};
+    HttpCompletion completions[2];
+    HttpSession session;
+    if(!session.Open(L"CodexQuota"))return false;
+    std::wstring address,bypass;
+    bool systemRoute=false;
+    for(size_t i=0;i<std::size(hosts);++i){
+        if(!completions[i].ready.value || Cancelled(cancel))return false;
+        WINHTTP_AUTOPROXY_OPTIONS options{};
+        auto route=ResolveProxy(session.value,urls[i],hosts[i],options,config,completions[i],cancel);
+        if(std::string_view(route.source)!="system-manual" && std::string_view(route.source)!="system-pac")continue;
+        systemRoute=true;
+        if(route.address.empty()){
+            if(!bypass.empty())bypass+=L",";
+            bypass+=hosts[i];
+        }else if(address.empty())address=std::move(route.address);
+    }
+    if(!systemRoute)return true;
+    const std::unique_ptr<wchar_t,decltype(&FreeEnvironmentStringsW)> inherited(GetEnvironmentStringsW(),FreeEnvironmentStringsW);
+    if(!inherited)return false;
+    block=CliEnvironment(inherited.get(),std::move(address),std::move(bypass));
+    return true;
+}
+
 // Let the installed CLI manage its own OAuth session. Its models command
 // performs an authenticated metadata lookup without starting a conversation.
 inline bool SyncCliLogin(HANDLE cancel) {
@@ -381,8 +441,11 @@ inline bool SyncCliLogin(HANDLE cancel) {
     STARTUPINFOW startup{};
     startup.cb=sizeof(startup);
     PROCESS_INFORMATION child{};
-    if(!CreateProcessW(exe.c_str(),command.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,
-        nullptr,nullptr,&startup,&child))return false;
+    std::vector<wchar_t> environment;
+    if(!CliProxyEnvironment(cancel,environment) || Cancelled(cancel))return false;
+    Diagnostic("agy_cli_refresh",{{"proxy_environment",environment.empty()?"inherited":"system"}});
+    if(!CreateProcessW(exe.c_str(),command.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW|CREATE_UNICODE_ENVIRONMENT,
+        environment.empty()?nullptr:environment.data(),nullptr,&startup,&child))return false;
     CloseHandle(child.hThread);
     const HANDLE events[]={cancel,child.hProcess};
     const DWORD wait=WaitForMultipleObjects(2,events,FALSE,20000);

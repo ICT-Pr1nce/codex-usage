@@ -1,3 +1,7 @@
+# 1.5.3 验证记录
+
+x86 和 x64 均通过构建、插件加载及代理环境块回归测试。另在清空 HTTP_PROXY、HTTPS_PROXY、ALL_PROXY 和 NO_PROXY 的本机进程中调用插件使用的登录刷新函数，实际安装的 agy models 成功退出，日志确认使用系统代理。用新编译的 x86 DLL 独立查询，Gemini 和 Claude/GPT 的 5h 与周额度均返回有效值。
+
 # 1.5.2 验证记录
 
 像素测试对 Gemini 和 Claude/GPT 两组分别检查蓝色窗口名、白色冒号、百分号和倒计时，覆盖 5h 和 week 的单行、双行与告警状态。

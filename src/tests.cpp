@@ -145,6 +145,16 @@ static void AgyProxyRules(){
     assert(proxy.address==L"b:2" && proxy.bypass==L"other.example");
     assert(agy::ManualProxy(host,L"http=a:1;https=b:2",L"localhost;*.GoogleAPIs.com").address.empty());
     assert(agy::ManualProxy(host,L"http=a:1",L"").address.empty());
+    constexpr wchar_t parent[]=L"=C:=C:\\temp\0ALL_PROXY=old\0hTTp_proxy=old\0https_proxy=old\0No_Proxy=*\0Path=a=b\0";
+    auto checkBlock=[](const std::vector<wchar_t>& block,const auto& expected){
+        assert(block.size()==std::size(expected) && std::equal(block.begin(),block.end(),expected));
+    };
+    checkBlock(agy::CliEnvironment(parent,L"proxy.example:8080",L"oauth2.googleapis.com"),
+        L"=C:=C:\\temp\0HTTPS_PROXY=http://proxy.example:8080\0NO_PROXY=oauth2.googleapis.com\0Path=a=b\0");
+    checkBlock(agy::CliEnvironment(parent,L"https://secure.example",L""),
+        L"=C:=C:\\temp\0HTTPS_PROXY=https://secure.example\0Path=a=b\0");
+    checkBlock(agy::CliEnvironment(parent,L"",L""),L"=C:=C:\\temp\0Path=a=b\0");
+    checkBlock(agy::CliEnvironment(L"",L"",L""),L"\0");
     std::cout<<"PASS: agy manual proxy address, HTTPS-specific entry and bypass rules\n";
 }
 
@@ -262,7 +272,7 @@ int wmain(int argc,wchar_t** argv){
         if(kind==2 || kind==3)assert(item->GetItemWidth()<p->GetItem(0)->GetItemWidth());
         assert(item->IsCustomDraw() && item->IsDoubleLineExclusive()==(kind>=4));
     }
-    assert(std::wstring(p->GetInfo(ITMPlugin::TMI_VERSION))==L"1.5.2");
+    assert(std::wstring(p->GetInfo(ITMPlugin::TMI_VERSION))==L"1.5.3");
     assert(std::wstring(p->GetCommandName(0))==L"立即刷新额度");
     if(argc>2 && std::wstring(argv[2])==L"--settings")Settings(p);
     else if(argc>2 && (std::wstring(argv[2])==L"--live" || std::wstring(argv[2])==L"--live-switch")){
