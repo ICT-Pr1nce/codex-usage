@@ -129,7 +129,8 @@ inline AgyQuotas ParseAgySummary(const Json& result) {
         auto name=StringField(group,"displayName");
         for(char& c:name)c=static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         Quota* quota=nullptr;
-        if(name.find("gemini")!=std::string::npos)quota=&quotas.gemini;
+        if(name.find("gemini")!=std::string::npos && name.find("argon")==std::string::npos)
+            quota=&quotas.gemini;
         else if(name.find("claude")!=std::string::npos || name.find("gpt")!=std::string::npos)
             quota=&quotas.claudeGpt;
         if(!quota)continue;
@@ -138,7 +139,12 @@ inline AgyQuotas ParseAgySummary(const Json& result) {
         for(const auto& bucket:*buckets){
             const auto window=StringField(bucket,"window");
             const int index=window=="5h"?0:window=="weekly"?1:-1;
-            if(index>=0)KeepLowerRemaining(quota->windows[index],ParseAgyBucket(bucket));
+            if(index<0)continue;
+            if(quota==&quotas.gemini){
+                const auto id=StringField(bucket,"bucketId");
+                if(!id.empty() && id!=(index==0?"gemini-5h":"gemini-weekly"))continue;
+            }
+            KeepLowerRemaining(quota->windows[index],ParseAgyBucket(bucket));
         }
     }
     return quotas;

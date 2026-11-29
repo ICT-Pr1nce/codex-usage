@@ -97,7 +97,9 @@ static void AgyParsing(){
 
     quotas=ParseAgySummary(Json::parse(R"({"groups":[
         {"displayName":"unrelated","buckets":[{"window":"5h","remainingFraction":0}]},
-        {"displayName":"GEMINI models","buckets":[{"window":"5h"},{"window":"weekly","remainingFraction":0.96}]},
+        {"displayName":"GEMINI models","buckets":[{"window":"5h"},{"bucketId":"gemini-weekly","window":"weekly","remainingFraction":0.96},
+            {"bucketId":"gemini-argon-wtu-weekly","window":"weekly","remainingFraction":0.14}]},
+        {"displayName":"Gemini 4 Argon","buckets":[{"window":"weekly","remainingFraction":0.08}]},
         {"displayName":"gPt Models","buckets":[{"window":"weekly","resetTime":"2026-12-05T17:35:38Z"}]}]})"));
     assert(gemini[0].available && gemini[0].remaining==100 && !gemini[0].reset);
     assert(gemini[1].available && gemini[1].remaining==96);
@@ -249,7 +251,7 @@ int wmain(int argc,wchar_t** argv){
         if(kind==2 || kind==3)assert(item->GetItemWidth()<p->GetItem(0)->GetItemWidth());
         assert(item->IsCustomDraw() && item->IsDoubleLineExclusive()==(kind>=4));
     }
-    assert(std::wstring(p->GetInfo(ITMPlugin::TMI_VERSION))==L"1.4.0");
+    assert(std::wstring(p->GetInfo(ITMPlugin::TMI_VERSION))==L"1.4.1");
     assert(std::wstring(p->GetCommandName(0))==L"立即刷新额度");
     if(argc>2 && std::wstring(argv[2])==L"--settings")Settings(p);
     else if(argc>2 && (std::wstring(argv[2])==L"--live" || std::wstring(argv[2])==L"--live-switch")){

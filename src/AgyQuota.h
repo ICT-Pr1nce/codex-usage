@@ -274,7 +274,10 @@ inline std::wstring InstalledVersion(HANDLE cancel) {
 }
 
 inline const std::wstring& UserAgent(HANDLE cancel) {
-    static const auto userAgent=L"antigravity/"+InstalledVersion(cancel)+(IsArm64()?L" windows/arm64":L" windows/amd64");
+    // The quota summary uses the CLI client profile to select supported windows.
+    static const auto userAgent=L"antigravity/cli/"+InstalledVersion(cancel)+
+        L" (aidev_client; os_type=windows; arch="+(IsArm64()?L"arm64":L"amd64")+
+        L"; auth_method=consumer)";
     return userAgent;
 }
 
