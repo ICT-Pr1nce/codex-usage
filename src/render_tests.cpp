@@ -19,7 +19,7 @@ int wmain(int argc,wchar_t** argv){
     HDC dc=CreateCompatibleDC(nullptr);void* pixels=nullptr;HBITMAP bitmap=CreateDIBSection(dc,&info,DIB_RGB_COLORS,&pixels,nullptr,0);auto old=SelectObject(dc,bitmap);
     constexpr COLORREF dark=RGB(30,30,30),theme=RGB(235,210,160),white=RGB(255,255,255);
     auto background=CreateSolidBrush(dark);RECT all{0,0,width,height};FillRect(dc,&all,background);
-    LOGFONTW font{};font.lfHeight=-18;wcscpy_s(font.lfFaceName,L"Segoe UI");auto handle=CreateFontIndirectW(&font);auto prev=SelectObject(dc,handle);
+    LOGFONTW font{};font.lfHeight=-18;font.lfQuality=NONANTIALIASED_QUALITY;wcscpy_s(font.lfFaceName,L"Segoe UI");auto handle=CreateFontIndirectW(&font);auto prev=SelectObject(dc,handle);
     const double used[]={80,90,90.1};
     constexpr COLORREF backgrounds[]={dark,RGB(255,193,7),RGB(196,43,28)};
     constexpr COLORREF agyLabels[]={RGB(64,156,255),RGB(0,60,170),RGB(170,215,255)};
@@ -43,7 +43,8 @@ int wmain(int argc,wchar_t** argv){
             const int y=8+provider*240+weekly*119+kind*29,h=block?60:26,w=180,row=block?h/2:h;
             PaintFrame(dc,x,y,w,h,frame);
             GdiFlush();
-            const COLORREF label=isAgy?agyLabels[state]:white,value=state?white:claudeGpt?RGB(255,152,0):isAgy?RGB(64,156,255):theme;
+            const COLORREF label=provider==1?agyLabels[state]:white,value=(state || isAgy)?white:theme;
+            const COLORREF orange=RGB(255,152,0);
             SIZE extent{};
             if(!resetOnly)GetTextExtentPoint32W(dc,frame.label.c_str(),static_cast<int>(frame.label.size()),&extent);
             const int split=x+padding+extent.cx;
@@ -51,11 +52,20 @@ int wmain(int argc,wchar_t** argv){
             assert(GetPixel(dc,x-1,y+h/2)==dark);
             if(!resetOnly)assert(HasColor(dc,x+padding,y,split,y+row,label));
             assert(HasColor(dc,split,y,x+w-padding,y+row,value));
-            if(label!=value){
-                assert(!HasColor(dc,x+padding,y,split,y+row,value));
+            if(provider==1 && !resetOnly){
+                SIZE word{};
+                GetTextExtentPoint32W(dc,frame.label.c_str(),weekly?4:2,&word);
+                assert(HasColor(dc,x+padding+word.cx,y,split,y+row,white));
                 assert(!HasColor(dc,split,y,x+w-padding,y+row,label));
             }
+            if(claudeGpt && !resetOnly && state==0){
+                SIZE digits{};
+                GetTextExtentPoint32W(dc,frame.lines[0].data(),static_cast<int>(frame.lines[0].size()-1),&digits);
+                assert(!HasColor(dc,x+padding,y,split+digits.cx,y+row,orange));
+                assert(HasColor(dc,split+digits.cx,y,x+w-padding,y+row,orange));
+            }else assert(!HasColor(dc,x+padding,y,x+w-padding,y+row,orange));
             if(block){
+                assert(!HasColor(dc,x+padding,y+row,x+w-padding,y+h,orange));
                 assert(HasColor(dc,x+padding,y+row,x+w-padding,y+h,value));
                 if(label!=value)assert(!HasColor(dc,x+padding,y+row,x+w-padding,y+h,label));
             }
@@ -63,6 +73,6 @@ int wmain(int argc,wchar_t** argv){
     }
     if(argc>1){GdiFlush();BITMAPFILEHEADER head{};head.bfType=0x4d42;head.bfOffBits=sizeof(head)+sizeof(BITMAPINFOHEADER);head.bfSize=head.bfOffBits+width*height*4;std::ofstream out(argv[1],std::ios::binary);out.write(reinterpret_cast<const char*>(&head),sizeof(head));out.write(reinterpret_cast<const char*>(&info.bmiHeader),sizeof(BITMAPINFOHEADER));out.write(static_cast<const char*>(pixels),width*height*4);}
     SelectObject(dc,prev);DeleteObject(handle);SelectObject(dc,old);DeleteObject(bitmap);DeleteObject(background);DeleteDC(dc);
-    std::cout<<"PASS: value-only resets, white Codex labels, three agy label blues, Gemini blue, Claude/GPT orange, theme/white values, alert backgrounds, single/double GDI pixels\n";
+    std::cout<<"PASS: Gemini window word, Claude/GPT percent sign, white agy digits and countdowns, alert backgrounds, single/double GDI pixels\n";
     return 0;
 }

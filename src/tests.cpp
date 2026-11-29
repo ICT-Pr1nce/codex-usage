@@ -20,9 +20,9 @@ static void Render(ITMPlugin* p,const wchar_t* file){
     p->GetItem(4)->DrawItem(dc,18,100,240,54,false);p->GetItem(5)->DrawItem(dc,300,100,240,54,false);
     // Ensure every block paints ink on both rows and stays inside its assigned rectangle.
     for(int n:{4,5,10,11,16,17,22,23})for(int height:{18,28,40,60}){
-        FillRect(dc,&all,static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
-        p->GetItem(n)->DrawItem(dc,10,10,200,height,false);GdiFlush();auto pixels=static_cast<unsigned*>(bits);bool top=false,bottom=false;
-        for(int yy=0;yy<h;++yy)for(int xx=0;xx<w;++xx)if((pixels[yy*w+xx]&0xffffff)!=0xffffff){assert(xx>=10 && xx<210 && yy>=10 && yy<10+height);if(yy<10+height/2)top=true;else bottom=true;}
+        FillRect(dc,&all,static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+        p->GetItem(n)->DrawItem(dc,10,10,200,height,true);GdiFlush();auto pixels=static_cast<unsigned*>(bits);bool top=false,bottom=false;
+        for(int yy=0;yy<h;++yy)for(int xx=0;xx<w;++xx)if((pixels[yy*w+xx]&0xffffff)!=0){assert(xx>=10 && xx<210 && yy>=10 && yy<10+height);if(yy<10+height/2)top=true;else bottom=true;}
         assert(top && bottom);
     }
     FillRect(dc,&all,static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
@@ -262,7 +262,7 @@ int wmain(int argc,wchar_t** argv){
         if(kind==2 || kind==3)assert(item->GetItemWidth()<p->GetItem(0)->GetItemWidth());
         assert(item->IsCustomDraw() && item->IsDoubleLineExclusive()==(kind>=4));
     }
-    assert(std::wstring(p->GetInfo(ITMPlugin::TMI_VERSION))==L"1.5.0");
+    assert(std::wstring(p->GetInfo(ITMPlugin::TMI_VERSION))==L"1.5.1");
     assert(std::wstring(p->GetCommandName(0))==L"立即刷新额度");
     if(argc>2 && std::wstring(argv[2])==L"--settings")Settings(p);
     else if(argc>2 && (std::wstring(argv[2])==L"--live" || std::wstring(argv[2])==L"--live-switch")){
