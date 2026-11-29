@@ -2,7 +2,6 @@
 #define NOMINMAX
 #include <windows.h>
 #include <cassert>
-#include <set>
 #include <iostream>
 #include <fstream>
 #include <thread>
@@ -10,6 +9,7 @@
 #include "Rendering.h"
 #include "Diagnostics.h"
 #include "PluginInterface.h"
+#include "AgyQuota.h"
 static void Print(const std::wstring& s){int n=WideCharToMultiByte(CP_UTF8,0,s.c_str(),-1,nullptr,0,nullptr,nullptr);std::string b(n,0);WideCharToMultiByte(CP_UTF8,0,s.c_str(),-1,b.data(),n,nullptr,nullptr);std::cout<<b.c_str()<<std::endl;}
 static void Render(ITMPlugin* p,const wchar_t* file){
     const int w=600,h=210;BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=w;info.bmiHeader.biHeight=-h;info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;info.bmiHeader.biCompression=BI_RGB;
@@ -19,7 +19,7 @@ static void Render(ITMPlugin* p,const wchar_t* file){
     for(int n=0;n<4;++n){auto item=p->GetItem(n);auto value=std::wstring(item->GetItemLableText())+item->GetItemValueText();int x=n%2?300:18,y=12+(n/2)*32;TextOutW(dc,x,y,value.c_str(),static_cast<int>(value.size()));}
     p->GetItem(4)->DrawItem(dc,18,100,240,54,false);p->GetItem(5)->DrawItem(dc,300,100,240,54,false);
     // Ensure every block paints ink on both rows and stays inside its assigned rectangle.
-    for(int n=4;n<6;++n)for(int height:{18,28,40,60}){
+    for(int n:{4,5,10,11})for(int height:{18,28,40,60}){
         FillRect(dc,&all,static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
         p->GetItem(n)->DrawItem(dc,10,10,200,height,false);GdiFlush();auto pixels=static_cast<unsigned*>(bits);bool top=false,bottom=false;
         for(int yy=0;yy<h;++yy)for(int xx=0;xx<w;++xx)if((pixels[yy*w+xx]&0xffffff)!=0xffffff){assert(xx>=10 && xx<210 && yy>=10 && yy<10+height);if(yy<10+height/2)top=true;else bottom=true;}
@@ -35,21 +35,136 @@ static HWND OwnWindow(const wchar_t* title){struct S{const wchar_t* t;HWND h;}s{
 static void Settings(ITMPlugin* p){
     for(int test=0;test<4;++test){
         std::thread driver([&]{HWND dialog=nullptr;for(int i=0;i<200 && !dialog;++i){dialog=OwnWindow(L"Codex Quota 设置");Sleep(25);}if(!dialog)ExitProcess(20);ShowWindow(dialog,SW_HIDE);
-            RECT area{};GetClientRect(dialog,&area);for(int id:{100,101,102,104,IDOK,IDCANCEL}){auto child=GetDlgItem(dialog,id);RECT r{};GetWindowRect(child,&r);MapWindowPoints(nullptr,dialog,reinterpret_cast<POINT*>(&r),2);assert(child && r.right<=area.right && r.bottom<=area.bottom);}
+            RECT area{};GetClientRect(dialog,&area);for(int id:{100,101,102,104,105,IDOK,IDCANCEL}){auto child=GetDlgItem(dialog,id);RECT r{};GetWindowRect(child,&r);MapWindowPoints(nullptr,dialog,reinterpret_cast<POINT*>(&r),2);assert(child && r.right<=area.right && r.bottom<=area.bottom);}
             bool mins=test%2;SendDlgItemMessageW(dialog,104,CB_SETCURSEL,mins?1:0,0);SendDlgItemMessageW(dialog,101,CB_SETCURSEL,mins?1:0,0);
+            if(test==0)assert(IsDlgButtonChecked(dialog,105)==BST_CHECKED);
+            CheckDlgButton(dialog,105,mins?BST_CHECKED:BST_UNCHECKED);
             if(test>=2){SetDlgItemTextW(dialog,100,mins?L"31":L"4");PostMessageW(dialog,WM_COMMAND,IDOK,0);HWND warning=nullptr;for(int i=0;i<200 && !warning;++i){warning=OwnWindow(L"查询间隔");Sleep(25);}if(!warning)ExitProcess(21);PostMessageW(warning,WM_CLOSE,0,0);for(int i=0;i<200 && IsWindow(warning);++i)Sleep(25);if(IsWindow(warning))ExitProcess(22);}
             SetDlgItemTextW(dialog,100,mins?L"30":L"5");PostMessageW(dialog,WM_COMMAND,IDOK,0);
         });
         auto result=p->ShowOptionsDialog(nullptr);driver.join();assert(result==ITMPlugin::OR_OPTION_CHANGED);
         wchar_t env[32768]{};GetEnvironmentVariableW(L"APPDATA",env,32768);auto ini=std::wstring(env)+L"/TrafficMonitor/CodexQuota.ini";assert(GetPrivateProfileIntW(L"CodexQuota",L"RefreshSeconds",0,ini.c_str())==(test%2?1800u:5u));assert(GetPrivateProfileIntW(L"CodexQuota",L"ShowUsed",99,ini.c_str())==(test%2?1u:0u));
+        assert(GetPrivateProfileIntW(L"CodexQuota",L"AgyEnabled",99,ini.c_str())==(test%2?1u:0u));
+        std::wstring tooltip=p->GetTooltipInfo();
+        assert(std::count(tooltip.begin(),tooltip.end(),L'\n')==(test%2?3:1));
+        if(test%2==0)assert(std::wstring(p->GetItem(6)->GetItemValueText())==L"N/A");
     }
-    std::cout<<"PASS settings: seconds/minutes, range, layout and persistence\n";
+    std::cout<<"PASS settings: seconds/minutes, range, layout, agy checkbox and persistence\n";
 }
+
+static void AgyParsing(){
+    assert(ParseRfc3339("1970-01-01T00:00:00Z")==0);
+    assert(ParseRfc3339("1970-01-01T08:00:00.5219451+08:00")==0);
+    assert(ParseRfc3339("1969-12-31T20:30:00.5-03:30")==0);
+    assert(ParseRfc3339("2000-02-29T00:00:00Z")==951782400);
+    assert(!ParseRfc3339("2100-02-29T00:00:00Z"));
+    assert(!ParseRfc3339("2026-11-29T12:02:12.+08:00"));
+    assert(!ParseRfc3339("2026-11-29T12:02:12.5"));
+    assert(!ParseRfc3339("2026-11-29T12:02:12+08:60"));
+    assert(!ParseRfc3339("2026-11-29T12:02:12Zextra"));
+
+    auto sample=Json::parse(R"({"groups":[{"buckets":[
+        {"bucketId":"3p-weekly","displayName":"Weekly Limit Remaining","window":"weekly","resetTime":"2026-12-06T03:04:07Z","remainingFraction":1},
+        {"bucketId":"3p-5h","displayName":"Five Hour Limit Remaining","window":"5h","resetTime":"2026-11-29T08:04:07Z","remainingFraction":1}],
+        "displayName":"Claude and GPT models","description":"Models within this group: Claude Opus, Claude Sonnet, GPT-OSS"}],"description":"..."})");
+    auto quota=ParseAgyQuota(sample);
+    assert(quota.windows[0].available && quota.windows[0].remaining==100 && quota.windows[0].reset==1795939447);
+    assert(quota.windows[1].available && quota.windows[1].remaining==100 && quota.windows[1].reset==1796526247);
+    sample["groups"].push_back(Json::parse(R"({"buckets":[
+        {"window":"5h","remainingFraction":0.4,"resetTime":"1970-01-01T08:00:01.999+08:00"},
+        {"window":"5h","remainingFraction":0.8,"resetTime":"1970-01-01T00:00:02Z"},
+        {"window":"weekly","remainingFraction":1.5}]})"));
+    quota=ParseAgyQuota(sample);
+    assert(quota.windows[0].remaining==40 && quota.windows[0].reset==1);
+    assert(quota.windows[1].remaining==100 && quota.windows[1].reset==1796526247);
+
+    quota=ParseAgyQuota(Json::parse(R"({"groups":[null,{},{"buckets":[
+        {"window":"5h"},{"window":"5h","remainingFraction":"0.2"},{"remainingFraction":0},
+        {"window":"future","remainingFraction":0},{"window":"weekly","remainingFraction":-0.1}]}]})"));
+    assert(!quota.windows[0].available);
+    assert(quota.windows[1].available && quota.windows[1].remaining==0 && quota.windows[1].reset==0);
+    quota=ParseAgyQuota(Json::object());
+    assert(!quota.windows[0].available && !quota.windows[1].available);
+    for(auto [remaining,alert]:{std::pair{0.2,Alert::Normal},std::pair{0.199,Alert::Warning},
+        std::pair{0.1,Alert::Warning},std::pair{0.099,Alert::Critical}}){
+        sample["groups"][0]["buckets"][1]["remainingFraction"]=remaining;
+        auto w=ParseAgyQuota(sample).windows[0];
+        assert(QuotaAlert(w,true)==alert && QuotaAlert(w,false)==Alert::Normal);
+    }
+    std::cout<<"PASS: agy sample, lowest remaining, missing and unknown buckets, RFC3339, exact 80/80.1/90/90.1 alerts\n";
+}
+
+static void AgyProxyRules(){
+    constexpr auto host=L"cloudcode-pa.googleapis.com";
+    auto proxy=agy::ManualProxy(host,L"proxy.example:8080",L"<local>");
+    assert(std::string_view(proxy.source)=="system-manual" && proxy.address==L"proxy.example:8080");
+    proxy=agy::ManualProxy(host,L"http=a:1; HTTPS=b:2",L"other.example");
+    assert(proxy.address==L"b:2" && proxy.bypass==L"other.example");
+    assert(agy::ManualProxy(host,L"http=a:1;https=b:2",L"localhost;*.GoogleAPIs.com").address.empty());
+    assert(agy::ManualProxy(host,L"http=a:1",L"").address.empty());
+    std::cout<<"PASS: agy manual proxy address, HTTPS-specific entry and bypass rules\n";
+}
+
+static int MockAppServer(){
+    std::string line;
+    if(!std::getline(std::cin,line) || Json::parse(line).value("method","")!="initialize")return 1;
+    std::cout<<R"({"id":1,"result":{}})"<<std::endl;
+    if(!std::getline(std::cin,line) || Json::parse(line).value("method","")!="initialized")return 2;
+    if(!std::getline(std::cin,line) || Json::parse(line).value("method","")!="account/rateLimits/read")return 3;
+    Sleep(200);
+    const auto reset=_time64(nullptr)+2*3600;
+    std::cout<<Json{{"id",2},{"result",{{"rateLimits",{
+        {"primary",{{"windowDurationMins",300},{"usedPercent",12},{"resetsAt",reset}}},
+        {"secondary",{{"windowDurationMins",10080},{"usedPercent",24},{"resetsAt",reset}}}
+    }}}}}.dump()<<std::endl;
+    return 0;
+}
+
+struct TestProfile {
+    std::filesystem::path directory;
+    ~TestProfile(){
+        if(directory.empty())return;
+        std::error_code ignored;
+        std::filesystem::remove_all(directory,ignored);
+    }
+    void Create(){
+        wchar_t temp[MAX_PATH]{},page[MAX_PATH]{},exe[MAX_PATH]{};
+        const DWORD length=GetTempPathW(MAX_PATH,temp);
+        assert(length>0 && length<MAX_PATH && GetTempFileNameW(temp,L"CQ",0,page));
+        assert(DeleteFileW(page));
+        directory=page;
+        const auto config=directory/L"TrafficMonitor/CodexQuota.ini";
+        std::filesystem::create_directories(config.parent_path());
+        const auto exeLength=GetModuleFileNameW(nullptr,exe,MAX_PATH);
+        assert(exeLength>0 && exeLength<MAX_PATH);
+        assert(WritePrivateProfileStringW(L"CodexQuota",L"CodexPath",exe,config.c_str()));
+        assert(WritePrivateProfileStringW(L"CodexQuota",L"AgyEnabled",L"0",config.c_str()));
+        assert(SetEnvironmentVariableW(L"APPDATA",directory.c_str()));
+        assert(SetEnvironmentVariableW(L"LOCALAPPDATA",directory.c_str()));
+    }
+};
+
+static void TestPoll(ITMPlugin* plugin){
+    plugin->DataRequired();
+    bool ready=false;
+    for(int i=0;i<200;++i){
+        if(std::wstring(plugin->GetItem(0)->GetItemValueText())==L"88%"){ready=true;break;}
+        Sleep(25);
+    }
+    assert(ready && std::wstring(plugin->GetItem(1)->GetItemValueText())==L"76%");
+    assert(std::wstring(plugin->GetItem(6)->GetItemValueText())==L"N/A");
+    assert(std::wstring(plugin->GetTooltipInfo()).find(L"agy ")==std::wstring::npos);
+    plugin->OnPluginCommand(0,nullptr,nullptr);
+}
+
 int wmain(int argc,wchar_t** argv){
     if(argc<2)return 2;
+    if(std::wstring_view(argv[1])==L"app-server")return MockAppServer();
     auto errorSummary=RpcErrorSummary(Json{{"code",-32000},{"message","401 auth token secret-test-value"}});
     assert(errorSummary["rpc_code"]==-32000 && errorSummary.dump().find("secret-test-value")==std::string::npos);
     assert(errorSummary["error_tags"].size()==3);
+    AgyParsing();
+    AgyProxyRules();
 
     Window w{true,76,1900000000};assert(Percent(w,false)==L"76%" && Percent(w,true)==L"24%");
     w.remaining=76.8;assert(Percent(w,false)==L"76%");
@@ -68,23 +183,53 @@ int wmain(int argc,wchar_t** argv){
     Json j={{"rateLimits",{{"primary",window(20,300)},{"secondary",window(73,10080)}}}};auto q=ParseQuota(j);assert(q.windows[0].remaining==80 && q.windows[1].remaining==27);
     j["rateLimitsByLimitId"]={{"codex",{{"primary",window(21,10080)},{"secondary",nullptr}}}};q=ParseQuota(j);assert(!q.windows[0].available && q.windows[1].remaining==79);
     j["rateLimitsByLimitId"]={{"other",{{"primary",window(10,300)}}}};bool rejected=false;try{ParseQuota(j);}catch(...){rejected=true;}assert(rejected);
-    auto dll=LoadLibraryW(argv[1]);if(!dll){std::cerr<<"LoadLibrary failed "<<GetLastError()<<std::endl;return 3;}auto entry=reinterpret_cast<ITMPlugin*(*)()>(GetProcAddress(dll,"TMPluginGetInstance"));assert(entry);auto p=entry();assert(p==entry() && !p->GetItem(-1) && !p->GetItem(6));
-    std::set<std::wstring> ids;for(int n=0;n<6;++n){auto item=p->GetItem(n);assert(item && std::wstring(item->GetItemName())==ItemName(n));ids.insert(item->GetItemId());assert(item->IsCustomDraw());assert(item->IsDoubleLineExclusive()==(n>=4));}assert(ids.size()==6);
-    if(argc>2 && std::wstring(argv[2])==L"--settings"){assert(argc==4);SetEnvironmentVariableW(L"APPDATA",argv[3]);Settings(p);}
+    TestProfile profile;
+    if(argc==2)profile.Create();
+    if(argc>2 && std::wstring(argv[2])==L"--settings"){
+        assert(argc==4);SetEnvironmentVariableW(L"APPDATA",argv[3]);SetEnvironmentVariableW(L"LOCALAPPDATA",argv[3]);
+    }
+    auto dll=LoadLibraryW(argv[1]);if(!dll){std::cerr<<"LoadLibrary failed "<<GetLastError()<<std::endl;return 3;}auto entry=reinterpret_cast<ITMPlugin*(*)()>(GetProcAddress(dll,"TMPluginGetInstance"));assert(entry);auto p=entry();assert(p==entry() && !p->GetItem(-1) && !p->GetItem(12));
+    const wchar_t* names[]={L"5h额度",L"周额度",L"5h刷新时间",L"周额度刷新时间",L"5h两行块",L"周额度两行块"};
+    const wchar_t* ids[]={L"quota_5h_remaining",L"quota_week_remaining",L"quota_5h_reset",L"quota_week_reset",L"quota_5h_block",L"quota_week_block"};
+    const wchar_t* labels[]={L"5h: ",L"week: ",L"5h reset: ",L"week reset: ",L"",L""};
+    for(int n=0;n<12;++n){
+        auto item=p->GetItem(n);const int kind=n%6;const bool agy=n>=6;
+        assert(item && item->GetItemName()==std::wstring(agy?L"agy ":L"")+names[kind]);
+        assert(item->GetItemId()==std::wstring(agy?L"agy_":L"codex_")+ids[kind]);
+        assert(item->GetItemLableText()==std::wstring(labels[kind]));
+        assert(item->IsCustomDraw() && item->IsDoubleLineExclusive()==(kind>=4));
+    }
+    assert(std::wstring(p->GetInfo(ITMPlugin::TMI_VERSION))==L"1.3.0");
+    assert(std::wstring(p->GetCommandName(0))==L"立即刷新额度");
+    if(argc>2 && std::wstring(argv[2])==L"--settings")Settings(p);
     else if(argc>2 && (std::wstring(argv[2])==L"--live" || std::wstring(argv[2])==L"--live-switch")){
         bool ready=false;for(int i=0;i<200;++i){p->DataRequired();if(std::wstring(p->GetItem(0)->GetItemValueText())!=L"..." && std::wstring(p->GetItem(1)->GetItemValueText())!=L"..."){ready=true;break;}Sleep(250);}assert(ready);
-        std::wstring tooltip=p->GetTooltipInfo();assert(std::count(tooltip.begin(),tooltip.end(),L'\n')==1);assert(tooltip.find(L"account/")==std::wstring::npos);
+        std::wstring tooltip=p->GetTooltipInfo();assert(tooltip.find(L"5h: ")==0);assert(tooltip.find(L"\nweek: ")!=std::wstring::npos);assert(tooltip.find(L"account/")==std::wstring::npos);
         for(int n=0;n<6;++n)Print(std::wstring(p->GetItem(n)->GetItemName())+L" = "+p->GetItem(n)->GetItemValueText());
         assert(std::wstring(p->GetItem(0)->GetItemValueText())!=L"ERR");for(int n=0;n<2;++n)assert(std::wstring(p->GetItem(n)->GetItemValueText()).find(L'.')==std::wstring::npos);Print(p->GetTooltipInfo());
         if(std::wstring(argv[2])==L"--live-switch"){
             int remaining=std::stoi(p->GetItem(1)->GetItemValueText());Settings(p);
             int used=std::stoi(p->GetItem(1)->GetItemValueText());assert(remaining+used==100);
             Print(L"After switch: "+std::wstring(p->GetItem(5)->GetItemValueText()));
-            std::wstring tip=p->GetTooltipInfo();assert(std::count(tip.begin(),tip.end(),L'\n')==1);Print(tip);
+            Print(p->GetTooltipInfo());
         }
         auto weekBlock=std::wstring(p->GetItem(5)->GetItemValueText());assert(weekBlock==L"week: "+std::wstring(p->GetItem(1)->GetItemValueText())+L"\n"+p->GetItem(3)->GetItemValueText());
     }
     Render(p,argc>3 && std::wstring(argv[2])==L"--live"?argv[3]:nullptr);
-    FreeLibrary(dll);std::cout<<"PASS: six ABI items, stable IDs, four single/two double, countdown, quota mapping, render clipping at 18/28/40/60px\n";
+    if(argc==2)TestPoll(p);
+    assert(FreeLibrary(dll));std::cout<<"PASS: 12 ABI items, names and IDs, version, load/unload, Codex mapping, countdown, block clipping at 18/28/40/60px\n";
+    if(argc==2){
+        for(int i=0;i<200 && GetModuleHandleW(L"CodexQuota.dll");++i)Sleep(25);
+        assert(!GetModuleHandleW(L"CodexQuota.dll"));
+        std::ifstream log(profile.directory/L"TrafficMonitor/CodexQuota.log");
+        std::string line;
+        bool queried=false;
+        while(std::getline(log,line)){
+            assert(line.find("agy_query_start")==std::string::npos);
+            if(line.find("query_success")!=std::string::npos)queried=true;
+        }
+        assert(queried);
+        std::cout<<"PASS: offline Codex RPC worker, agy disabled, unload during a poll\n";
+    }
     return 0;
 }

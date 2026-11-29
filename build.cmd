@@ -20,6 +20,7 @@ if errorlevel 1 exit /b 1
 call :build x64
 exit /b %errorlevel%
 :build
+echo Building and testing %1
 if defined PORTABLE_MSVC (
 call "%PORTABLE_MSVC%\setup_%1.bat"
 ) else (
@@ -28,15 +29,15 @@ call "%VSROOT%\VC\Auxiliary\Build\vcvarsall.bat" %1
 if errorlevel 1 exit /b 1
 if not exist "bin\%1" mkdir "bin\%1"
 pushd "bin\%1"
-cl /nologo /std:c++17 /EHsc /O2 /MT /utf-8 /W3 /LD ..\..\src\CodexQuota.cpp /Fe:CodexQuota.dll /link /DEF:..\..\src\CodexQuota.def user32.lib gdi32.lib shell32.lib
+cl /nologo /std:c++17 /EHsc /O2 /MT /utf-8 /W3 /LD ..\..\src\CodexQuota.cpp /Fe:CodexQuota.dll /link /DEF:..\..\src\CodexQuota.def user32.lib gdi32.lib shell32.lib winhttp.lib advapi32.lib
 if errorlevel 1 (popd & exit /b 1)
 cl /nologo /std:c++17 /EHsc /O2 /MT /utf-8 ..\..\src\tests.cpp /Fe:QuotaTests.exe /link user32.lib gdi32.lib shell32.lib
 if errorlevel 1 (popd & exit /b 1)
-QuotaTests.exe CodexQuota.dll
+.\QuotaTests.exe .\CodexQuota.dll
 if errorlevel 1 (popd & exit /b 1)
 cl /nologo /std:c++17 /EHsc /O2 /MT /utf-8 ..\..\src\render_tests.cpp /Fe:RenderTests.exe /link user32.lib gdi32.lib shell32.lib
 if errorlevel 1 (popd & exit /b 1)
-RenderTests.exe
+.\RenderTests.exe
 if errorlevel 1 (popd & exit /b 1)
 popd
 exit /b 0
