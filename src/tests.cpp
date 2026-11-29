@@ -262,7 +262,7 @@ int wmain(int argc,wchar_t** argv){
         if(kind==2 || kind==3)assert(item->GetItemWidth()<p->GetItem(0)->GetItemWidth());
         assert(item->IsCustomDraw() && item->IsDoubleLineExclusive()==(kind>=4));
     }
-    assert(std::wstring(p->GetInfo(ITMPlugin::TMI_VERSION))==L"1.5.1");
+    assert(std::wstring(p->GetInfo(ITMPlugin::TMI_VERSION))==L"1.5.2");
     assert(std::wstring(p->GetCommandName(0))==L"立即刷新额度");
     if(argc>2 && std::wstring(argv[2])==L"--settings")Settings(p);
     else if(argc>2 && (std::wstring(argv[2])==L"--live" || std::wstring(argv[2])==L"--live-switch")){

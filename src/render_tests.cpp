@@ -43,7 +43,7 @@ int wmain(int argc,wchar_t** argv){
             const int y=8+provider*240+weekly*119+kind*29,h=block?60:26,w=180,row=block?h/2:h;
             PaintFrame(dc,x,y,w,h,frame);
             GdiFlush();
-            const COLORREF label=provider==1?agyLabels[state]:white,value=(state || isAgy)?white:theme;
+            const COLORREF label=isAgy?agyLabels[state]:white,value=(state || isAgy)?white:theme;
             const COLORREF orange=RGB(255,152,0);
             SIZE extent{};
             if(!resetOnly)GetTextExtentPoint32W(dc,frame.label.c_str(),static_cast<int>(frame.label.size()),&extent);
@@ -52,7 +52,7 @@ int wmain(int argc,wchar_t** argv){
             assert(GetPixel(dc,x-1,y+h/2)==dark);
             if(!resetOnly)assert(HasColor(dc,x+padding,y,split,y+row,label));
             assert(HasColor(dc,split,y,x+w-padding,y+row,value));
-            if(provider==1 && !resetOnly){
+            if(isAgy && !resetOnly){
                 SIZE word{};
                 GetTextExtentPoint32W(dc,frame.label.c_str(),weekly?4:2,&word);
                 assert(HasColor(dc,x+padding+word.cx,y,split,y+row,white));
@@ -73,6 +73,6 @@ int wmain(int argc,wchar_t** argv){
     }
     if(argc>1){GdiFlush();BITMAPFILEHEADER head{};head.bfType=0x4d42;head.bfOffBits=sizeof(head)+sizeof(BITMAPINFOHEADER);head.bfSize=head.bfOffBits+width*height*4;std::ofstream out(argv[1],std::ios::binary);out.write(reinterpret_cast<const char*>(&head),sizeof(head));out.write(reinterpret_cast<const char*>(&info.bmiHeader),sizeof(BITMAPINFOHEADER));out.write(static_cast<const char*>(pixels),width*height*4);}
     SelectObject(dc,prev);DeleteObject(handle);SelectObject(dc,old);DeleteObject(bitmap);DeleteObject(background);DeleteDC(dc);
-    std::cout<<"PASS: Gemini window word, Claude/GPT percent sign, white agy digits and countdowns, alert backgrounds, single/double GDI pixels\n";
+    std::cout<<"PASS: blue Gemini and Claude/GPT window names, Claude/GPT percent sign, white agy digits and countdowns, alert backgrounds, single/double GDI pixels\n";
     return 0;
 }

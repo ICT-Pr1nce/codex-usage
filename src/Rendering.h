@@ -12,7 +12,7 @@ struct DisplayFrame {
 };
 inline COLORREF AlertBackground(Alert a) { return a==Alert::Critical?RGB(196,43,28):RGB(255,193,7); }
 inline COLORREF FrameLabel(const DisplayFrame& f) {
-    if(!f.agy || f.agyGroup!=AgyGroup::Gemini)return RGB(255,255,255);
+    if(!f.agy)return RGB(255,255,255);
     if(f.alert==Alert::Warning)return RGB(0,60,170);
     if(f.alert==Alert::Critical)return RGB(170,215,255);
     return RGB(64,156,255);
@@ -48,7 +48,7 @@ inline void PaintFrame(HDC dc,int x,int y,int w,int h,const DisplayFrame& frame)
         top.left+=extent.cx;
     };
     const auto wordEnd=frame.label.find(L':');
-    if(frame.agy && frame.agyGroup==AgyGroup::Gemini && wordEnd!=std::wstring::npos){
+    if(frame.agy && wordEnd!=std::wstring::npos){
         paintSpan(frame.label.data(),static_cast<int>(wordEnd),FrameLabel(frame));
         paintSpan(frame.label.data()+wordEnd,static_cast<int>(frame.label.size()-wordEnd),FrameText(frame));
     }else{
