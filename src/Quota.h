@@ -3,6 +3,7 @@
 #include <array>
 #include <algorithm>
 #include <cmath>
+#include <cctype>
 #include <string>
 #include <limits>
 #include <optional>
@@ -10,11 +11,26 @@
 using Json = nlohmann::json;
 struct Window { bool available=false; double remaining=0; long long reset=0; };
 struct Quota { std::array<Window,2> windows{}; };
+enum class AgyGroup { Gemini, ClaudeGpt };
+struct AgyQuotas {
+    Quota gemini,claudeGpt;
+
+    const Quota& For(AgyGroup group) const {
+        return group==AgyGroup::ClaudeGpt?claudeGpt:gemini;
+    }
+};
+inline AgyGroup SelectAgyGroup(const AgyQuotas& quotas,int index) {
+    const auto& gemini=quotas.gemini.windows[index];
+    const auto& claudeGpt=quotas.claudeGpt.windows[index];
+    return claudeGpt.available && (!gemini.available || claudeGpt.remaining<gemini.remaining)
+        ? AgyGroup::ClaudeGpt : AgyGroup::Gemini;
+}
 enum class QueryState { Pending, Ready, Unavailable, Error };
 struct QueryResult {
     Quota quota;
     QueryState state=QueryState::Pending;
     const wchar_t* message=L"";
+    AgyQuotas agy;
 };
 inline Quota ParseQuota(const Json& result) {
     const Json* bucket=nullptr;
@@ -83,37 +99,86 @@ inline std::optional<long long> ParseRfc3339(std::string_view text) {
     return days*86400+hour*3600+minute*60+second-offset;
 }
 
-inline Quota ParseAgyQuota(const Json& result) {
-    Quota quota;
+inline std::string StringField(const Json& json,const char* field) {
+    auto value=json.find(field);
+    return value!=json.end() && value->is_string()?value->get<std::string>():std::string{};
+}
+
+inline Window ParseAgyBucket(const Json& bucket) {
+    auto reset=bucket.find("resetTime"),fraction=bucket.find("remainingFraction");
+    const bool hasReset=reset!=bucket.end() && !reset->is_null();
+    if(fraction==bucket.end() && !hasReset)return {true,100,0};
+    if(fraction==bucket.end() || !fraction->is_number())return {};
+    const double value=fraction->get<double>();
+    if(!std::isfinite(value))return {};
+    const auto timestamp=hasReset && reset->is_string()
+        ? ParseRfc3339(reset->get_ref<const std::string&>()).value_or(0):0;
+    return {true,std::clamp(value,0.0,1.0)*100,timestamp};
+}
+
+inline void KeepLowerRemaining(Window& current,const Window& candidate) {
+    if(candidate.available && (!current.available || candidate.remaining<current.remaining))
+        current=candidate;
+}
+
+inline AgyQuotas ParseAgySummary(const Json& result) {
+    AgyQuotas quotas;
     auto groups=result.find("groups");
-    if(groups==result.end() || !groups->is_array())return quota;
+    if(groups==result.end() || !groups->is_array())return quotas;
     for(const auto& group:*groups){
+        auto name=StringField(group,"displayName");
+        for(char& c:name)c=static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        Quota* quota=nullptr;
+        if(name.find("gemini")!=std::string::npos)quota=&quotas.gemini;
+        else if(name.find("claude")!=std::string::npos || name.find("gpt")!=std::string::npos)
+            quota=&quotas.claudeGpt;
+        if(!quota)continue;
         auto buckets=group.find("buckets");
         if(buckets==group.end() || !buckets->is_array())continue;
         for(const auto& bucket:*buckets){
-            auto window=bucket.find("window"),fraction=bucket.find("remainingFraction");
-            if(window==bucket.end() || fraction==bucket.end() || !fraction->is_number())continue;
-            int index=*window=="5h"?0:*window=="weekly"?1:-1;
-            const double value=fraction->get<double>();
-            if(index<0 || !std::isfinite(value))continue;
-            const double remaining=std::clamp(value,0.0,1.0)*100;
-            auto& selected=quota.windows[index];
-            if(selected.available && selected.remaining<=remaining)continue;
-            auto reset=bucket.find("resetTime");
-            const auto timestamp=reset!=bucket.end() && reset->is_string()
-                ? ParseRfc3339(reset->get_ref<const std::string&>()).value_or(0):0;
-            selected={true,remaining,timestamp};
+            const auto window=StringField(bucket,"window");
+            const int index=window=="5h"?0:window=="weekly"?1:-1;
+            if(index>=0)KeepLowerRemaining(quota->windows[index],ParseAgyBucket(bucket));
         }
     }
-    return quota;
+    return quotas;
 }
 
-// Round down to whole hours; split weekly countdowns into days and hours.
+inline Window ParseAgyGeminiFiveHour(const Json& result) {
+    Window selected;
+    auto buckets=result.find("buckets");
+    if(buckets==result.end() || !buckets->is_array())return selected;
+    for(const auto& bucket:*buckets){
+        if(StringField(bucket,"modelId").compare(0,7,"gemini-")!=0)continue;
+        const auto candidate=ParseAgyBucket(bucket);
+        if(candidate.reset>0)KeepLowerRemaining(selected,candidate);
+    }
+    return selected;
+}
+
+inline std::string ParseAgyProject(const Json& result) {
+    auto project=result.find("cloudaicompanionProject");
+    if(project==result.end())return {};
+    return project->is_string()?project->get<std::string>():StringField(*project,"id");
+}
+
 inline std::wstring Countdown(long long reset,long long now,bool weekly) {
-    if(reset<=0) return L"N/A";
-    auto hours=reset>now?(reset-now)/3600:0;
-    if(!weekly)return std::to_wstring(hours)+L"h";
-    return std::to_wstring(hours/24)+L"d "+std::to_wstring(hours%24)+L"h";
+    if(reset<=0)return L"N/A";
+    const auto minutes=reset>now?(reset-now)/60:0;
+    const auto hours=minutes/60;
+    if(weekly)return std::to_wstring(hours/24)+L"d "+std::to_wstring(hours%24)+L"h";
+    const auto remainder=minutes%60;
+    return std::to_wstring(hours)+L"h "+(remainder<10?L"0":L"")+std::to_wstring(remainder)+L"m";
+}
+inline const wchar_t* WindowLabel(int index){return index?L"week: ":L"5h: ";}
+inline void AppendQuotaTooltip(std::wstring& text,const wchar_t* provider,int index,
+    const std::wstring& value,const Window& window,long long now,bool fresh) {
+    if(!text.empty())text+=L"\n";
+    text+=provider;
+    text+=WindowLabel(index);
+    text+=value;
+    if(fresh && window.available && window.reset>0)
+        text+=L" (resets in "+Countdown(window.reset,now,index==1)+L")";
 }
 constexpr int ItemsPerProvider=6;
 constexpr int ItemCount=2*ItemsPerProvider;

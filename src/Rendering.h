@@ -6,16 +6,21 @@ struct DisplayFrame {
     std::array<std::wstring,2> lines;
     bool doubleLine=false;
     bool agy=false;
+    AgyGroup agyGroup=AgyGroup::Gemini;
     Alert alert=Alert::Normal;
     COLORREF normalText=RGB(240,240,240);
 };
 inline COLORREF AlertBackground(Alert a) { return a==Alert::Critical?RGB(196,43,28):RGB(255,193,7); }
-inline COLORREF FrameText(const DisplayFrame& f) { return f.alert!=Alert::Normal?RGB(255,255,255):f.normalText; }
 inline COLORREF FrameLabel(const DisplayFrame& f) {
     if(!f.agy)return RGB(255,255,255);
     if(f.alert==Alert::Warning)return RGB(0,60,170);
     if(f.alert==Alert::Critical)return RGB(170,215,255);
     return RGB(64,156,255);
+}
+inline COLORREF FrameText(const DisplayFrame& f) {
+    if(f.alert!=Alert::Normal)return RGB(255,255,255);
+    if(!f.agy)return f.normalText;
+    return f.agyGroup==AgyGroup::ClaudeGpt?RGB(255,152,0):FrameLabel(f);
 }
 inline void PaintFrame(HDC dc,int x,int y,int w,int h,const DisplayFrame& frame) {
     if(!dc || w<=0 || h<=1)return;

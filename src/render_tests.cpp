@@ -14,7 +14,7 @@ static bool HasColor(HDC dc,int left,int top,int right,int bottom,COLORREF color
 }
 
 int wmain(int argc,wchar_t** argv){
-    const int width=595,height=500;
+    const int width=595,height=740;
     BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=width;info.bmiHeader.biHeight=-height;info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;
     HDC dc=CreateCompatibleDC(nullptr);void* pixels=nullptr;HBITMAP bitmap=CreateDIBSection(dc,&info,DIB_RGB_COLORS,&pixels,nullptr,0);auto old=SelectObject(dc,bitmap);
     constexpr COLORREF dark=RGB(30,30,30),theme=RGB(235,210,160),white=RGB(255,255,255);
@@ -27,20 +27,23 @@ int wmain(int argc,wchar_t** argv){
     for(int state=0;state<3;++state){
         const int x=8+state*195;
         const Window window{true,100-used[state],1900000000};
-        for(int isAgy=0;isAgy<2;++isAgy)for(int weekly=0;weekly<2;++weekly)for(int kind=0;kind<3;++kind){
+        for(int provider=0;provider<3;++provider)for(int weekly=0;weekly<2;++weekly)for(int kind=0;kind<3;++kind){
+            const bool isAgy=provider!=0;
+            const bool claudeGpt=provider==2;
             const bool resetOnly=kind==1,block=kind==2;
-            const auto reset=weekly?L"1d 21h":L"4h";
+            const auto reset=weekly?L"1d 21h":L"4h 59m";
             DisplayFrame frame;
-            frame.agy=isAgy!=0;
+            frame.agy=isAgy;
+            frame.agyGroup=claudeGpt?AgyGroup::ClaudeGpt:AgyGroup::Gemini;
             frame.doubleLine=block;
             frame.normalText=theme;
             frame.alert=QuotaAlert(window,true);
             frame.label=resetOnly?L"":weekly?L"week: ":L"5h: ";
             frame.lines={resetOnly?reset:Percent(window,weekly!=0),reset};
-            const int y=8+isAgy*240+weekly*119+kind*29,h=block?60:26,w=180,row=block?h/2:h;
+            const int y=8+provider*240+weekly*119+kind*29,h=block?60:26,w=180,row=block?h/2:h;
             PaintFrame(dc,x,y,w,h,frame);
             GdiFlush();
-            const COLORREF label=isAgy?agyLabels[state]:white,value=state?white:theme;
+            const COLORREF label=isAgy?agyLabels[state]:white,value=state?white:claudeGpt?RGB(255,152,0):isAgy?RGB(64,156,255):theme;
             SIZE extent{};
             if(!resetOnly)GetTextExtentPoint32W(dc,frame.label.c_str(),static_cast<int>(frame.label.size()),&extent);
             const int split=x+padding+extent.cx;
@@ -60,6 +63,6 @@ int wmain(int argc,wchar_t** argv){
     }
     if(argc>1){GdiFlush();BITMAPFILEHEADER head{};head.bfType=0x4d42;head.bfOffBits=sizeof(head)+sizeof(BITMAPINFOHEADER);head.bfSize=head.bfOffBits+width*height*4;std::ofstream out(argv[1],std::ios::binary);out.write(reinterpret_cast<const char*>(&head),sizeof(head));out.write(reinterpret_cast<const char*>(&info.bmiHeader),sizeof(BITMAPINFOHEADER));out.write(static_cast<const char*>(pixels),width*height*4);}
     SelectObject(dc,prev);DeleteObject(handle);SelectObject(dc,old);DeleteObject(bitmap);DeleteObject(background);DeleteDC(dc);
-    std::cout<<"PASS: value-only resets, white Codex labels, three agy blues, theme/white values, alert backgrounds, single/double GDI pixels\n";
+    std::cout<<"PASS: value-only resets, white Codex labels, three agy label blues, Gemini blue, Claude/GPT orange, theme/white values, alert backgrounds, single/double GDI pixels\n";
     return 0;
 }

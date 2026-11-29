@@ -6,6 +6,8 @@
 #include <ctime>
 #include <filesystem>
 #include <memory>
+#include <type_traits>
+#include <vector>
 #include "Diagnostics.h"
 
 namespace agy {
@@ -203,6 +205,79 @@ struct HttpResult {
     }
 };
 
+inline bool IsArm64() {
+    USHORT process=0,native=0;
+    return IsWow64Process2(GetCurrentProcess(),&process,&native) && native==IMAGE_FILE_MACHINE_ARM64;
+}
+
+inline std::wstring InstalledVersion(HANDLE cancel) {
+    constexpr auto fallback=L"1.5.20";
+    wchar_t local[32768];
+    const auto length=GetEnvironmentVariableW(L"LOCALAPPDATA",local,static_cast<DWORD>(std::size(local)));
+    if(!length || length>=std::size(local))return fallback;
+    const auto exe=std::filesystem::path(local)/L"agy/bin/agy.exe";
+    if(!exe.is_absolute())return fallback;
+
+    struct Handle {
+        HANDLE value=nullptr;
+        ~Handle(){if(value && value!=INVALID_HANDLE_VALUE)CloseHandle(value);}
+    } read,write,input,process,thread;
+    SECURITY_ATTRIBUTES inherit{sizeof(inherit),nullptr,TRUE};
+    if(!CreatePipe(&read.value,&write.value,&inherit,0) ||
+       !SetHandleInformation(read.value,HANDLE_FLAG_INHERIT,0))return fallback;
+    input.value=CreateFileW(L"NUL",GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,&inherit,OPEN_EXISTING,0,nullptr);
+    if(input.value==INVALID_HANDLE_VALUE)return fallback;
+
+    SIZE_T size=0;
+    InitializeProcThreadAttributeList(nullptr,1,0,&size);
+    if(!size)return fallback;
+    std::vector<unsigned char> storage(size);
+    auto attributes=reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
+    if(!InitializeProcThreadAttributeList(attributes,1,0,&size))return fallback;
+    const auto cleanup=std::unique_ptr<std::remove_pointer_t<LPPROC_THREAD_ATTRIBUTE_LIST>,decltype(&DeleteProcThreadAttributeList)>(
+        attributes,DeleteProcThreadAttributeList);
+    HANDLE inherited[]={input.value,write.value};
+    if(!UpdateProcThreadAttribute(attributes,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+        inherited,sizeof(inherited),nullptr,nullptr))return fallback;
+
+    STARTUPINFOEXW startup{};
+    startup.StartupInfo.cb=sizeof(startup);
+    startup.StartupInfo.dwFlags=STARTF_USESTDHANDLES;
+    startup.StartupInfo.hStdInput=input.value;
+    startup.StartupInfo.hStdOutput=startup.StartupInfo.hStdError=write.value;
+    startup.lpAttributeList=attributes;
+    PROCESS_INFORMATION child{};
+    auto command=L"\""+exe.wstring()+L"\" --version";
+    if(Cancelled(cancel) || !CreateProcessW(exe.c_str(),command.data(),nullptr,nullptr,TRUE,
+        CREATE_NO_WINDOW|EXTENDED_STARTUPINFO_PRESENT,nullptr,nullptr,&startup.StartupInfo,&child))return fallback;
+    process.value=child.hProcess;
+    thread.value=child.hThread;
+    const HANDLE events[]={cancel,process.value};
+    if(WaitForMultipleObjects(2,events,FALSE,10000)!=WAIT_OBJECT_0+1){
+        TerminateProcess(process.value,1);
+        return fallback;
+    }
+    DWORD exitCode=0;
+    if(!GetExitCodeProcess(process.value,&exitCode) || exitCode)return fallback;
+    char version[64];
+    DWORD available=0,count=0;
+    if(!PeekNamedPipe(read.value,nullptr,0,nullptr,&available,nullptr) || !available || available>=sizeof(version) ||
+       !ReadFile(read.value,version,available,&count,nullptr))return fallback;
+    std::string_view value(version,count);
+    const auto last=value.find_last_not_of(" \t\r\n");
+    if(last==std::string_view::npos)return fallback;
+    value=value.substr(0,last+1);
+    if(value.find_first_not_of("0123456789.")!=std::string_view::npos ||
+       std::count(value.begin(),value.end(),'.')!=2 || value.front()=='.' ||
+       value.back()=='.' || value.find("..")!=std::string_view::npos)return fallback;
+    return std::wstring(value.begin(),value.end());
+}
+
+inline const std::wstring& UserAgent(HANDLE cancel) {
+    static const auto userAgent=L"antigravity/"+InstalledVersion(cancel)+(IsArm64()?L" windows/arm64":L" windows/amd64");
+    return userAgent;
+}
+
 inline HttpResult Post(HANDLE cancel,const wchar_t* host,const wchar_t* endpoint,
     const std::wstring& headers,std::string body) {
     constexpr DWORD timeout=15000;
@@ -219,7 +294,7 @@ inline HttpResult Post(HANDLE cancel,const wchar_t* host,const wchar_t* endpoint
     // Capture the failure before RAII closes the handles.
     auto fail=[&](DWORD error){result.error=error;return std::move(result);};
     if(!session.drained.value || !pac.ready.value || !requestCompletion.ready.value)return fail(ERROR_NOT_ENOUGH_MEMORY);
-    session.value=WinHttpOpen(L"antigravity/1.5.19 windows/amd64",WINHTTP_ACCESS_TYPE_NO_PROXY,
+    session.value=WinHttpOpen(UserAgent(cancel).c_str(),WINHTTP_ACCESS_TYPE_NO_PROXY,
         WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,WINHTTP_FLAG_ASYNC);
     if(!session.value)return fail(GetLastError());
     session.notify=WinHttpSetOption(session.value,WINHTTP_OPTION_UNLOAD_NOTIFY_EVENT,
@@ -270,11 +345,6 @@ struct Token {
     long long expiry=0;
     bool Fresh() const { return !access.empty() && expiry>_time64(nullptr); }
 };
-
-inline std::string StringField(const Json& json,const char* field){
-    auto value=json.find(field);
-    return value!=json.end() && value->is_string()?value->get<std::string>():std::string{};
-}
 
 inline bool ValidBearer(const std::string& token) {
     return !token.empty() && token.find_first_not_of(
@@ -346,7 +416,7 @@ inline std::optional<QueryResult> ReadSession(Token& token,ULONGLONG started) {
     return {};
 }
 
-inline QueryResult Query(HANDLE cancel) {
+inline QueryResult Query(std::string& project,HANDLE cancel) {
     const auto started=GetTickCount64();
     Diagnostic("agy_query_start");
     if(Cancelled(cancel))return Failure(started,"cancelled");
@@ -363,26 +433,57 @@ inline QueryResult Query(HANDLE cancel) {
         auto error=refresh();
         if(error)return *error;
     }
-    auto quotaRequest=[&]{
-        const std::wstring bearer(token.access.begin(),token.access.end());
-        return Post(cancel,L"cloudcode-pa.googleapis.com",L"/v1internal:retrieveUserQuotaSummary",
-            L"Authorization: Bearer "+bearer+L"\r\nContent-Type: application/json\r\n","{}");
+    std::optional<QueryResult> refreshError;
+    auto quotaRequest=[&](const wchar_t* endpoint,const Json& body){
+        auto request=[&]{
+            const std::wstring bearer(token.access.begin(),token.access.end());
+            return Post(cancel,L"daily-cloudcode-pa.googleapis.com",endpoint,
+                L"Authorization: Bearer "+bearer+L"\r\nContent-Type: application/json\r\n",body.dump());
+        };
+        auto response=request();
+        if(!response.error && response.status==401){
+            refreshError=refresh();
+            if(!refreshError)response=request();
+        }
+        return response;
     };
-    auto response=quotaRequest();
-    if(!response.error && response.status==401){
-        auto error=refresh();
-        if(error)return *error;
-        response=quotaRequest();
+    auto parseResponse=[&](const HttpResult& response,const char* event){
+        Diagnostic(event,response.Fields(started));
+        if(response.error || response.status!=200)return Json{};
+        return Json::parse(response.body,nullptr,false);
+    };
+
+    if(project.empty()){
+        auto response=quotaRequest(L"/v1internal:loadCodeAssist",{{"metadata",{
+            {"ideType","ANTIGRAVITY"},{"platform",IsArm64()?"WINDOWS_ARM64":"WINDOWS_AMD64"},
+            {"pluginType","GEMINI"}}}});
+        if(refreshError)return *refreshError;
+        const auto json=parseResponse(response,"agy_load_code_assist");
+        project=ParseAgyProject(json);
+        if(project.empty())project="aicode-consumers";
     }
-    if(response.error || response.status!=200)return Failure(started,HttpFailure(response),response);
-    const auto json=Json::parse(response.body,nullptr,false);
-    if(!json.is_object())return Failure(started,"quota_response",response);
-    auto quota=ParseAgyQuota(json);
+    const Json body={{"project",project}};
+    auto response=quotaRequest(L"/v1internal:retrieveUserQuotaSummary",body);
+    if(refreshError)return *refreshError;
+    const auto summary=parseResponse(response,"agy_quota_summary");
+    auto modelsResponse=quotaRequest(L"/v1internal:retrieveUserQuota",body);
+    if(refreshError)return *refreshError;
+    const auto models=parseResponse(modelsResponse,"agy_quota_models");
+    if(!summary.is_object() && !models.is_object()){
+        if(response.error || response.status!=200)return Failure(started,HttpFailure(response),response);
+        return Failure(started,"quota_response",response);
+    }
+
+    auto quotas=ParseAgySummary(summary);
+    if(!quotas.gemini.windows[0].available)
+        quotas.gemini.windows[0]=ParseAgyGeminiFiveHour(models);
     auto fields=response.Fields(started);
-    fields["five_hour_available"]=quota.windows[0].available;
-    fields["weekly_available"]=quota.windows[1].available;
+    fields["gemini_five_hour_available"]=quotas.gemini.windows[0].available;
+    fields["gemini_weekly_available"]=quotas.gemini.windows[1].available;
+    fields["claude_gpt_five_hour_available"]=quotas.claudeGpt.windows[0].available;
+    fields["claude_gpt_weekly_available"]=quotas.claudeGpt.windows[1].available;
     Diagnostic("agy_query_success",std::move(fields));
-    return {quota,QueryState::Ready};
+    return {{},QueryState::Ready,L"",quotas};
 }
 
 } // namespace agy

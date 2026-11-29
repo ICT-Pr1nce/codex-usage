@@ -46,7 +46,9 @@ static void Settings(ITMPlugin* p){
         wchar_t env[32768]{};GetEnvironmentVariableW(L"APPDATA",env,32768);auto ini=std::wstring(env)+L"/TrafficMonitor/CodexQuota.ini";assert(GetPrivateProfileIntW(L"CodexQuota",L"RefreshSeconds",0,ini.c_str())==(test%2?1800u:5u));assert(GetPrivateProfileIntW(L"CodexQuota",L"ShowUsed",99,ini.c_str())==(test%2?1u:0u));
         assert(GetPrivateProfileIntW(L"CodexQuota",L"AgyEnabled",99,ini.c_str())==(test%2?1u:0u));
         std::wstring tooltip=p->GetTooltipInfo();
-        assert(std::count(tooltip.begin(),tooltip.end(),L'\n')==(test%2?3:1));
+        assert(std::count(tooltip.begin(),tooltip.end(),L'\n')==(test%2?5:1));
+        if(test%2)assert(tooltip.substr(tooltip.find(L"\nagy Gemini 5h:"))==
+            L"\nagy Gemini 5h: ...\nagy Gemini week: ...\nagy Claude/GPT 5h: ...\nagy Claude/GPT week: ...");
         if(test%2==0)assert(std::wstring(p->GetItem(6)->GetItemValueText())==L"N/A");
     }
     std::cout<<"PASS settings: seconds/minutes, range, layout, agy checkbox and persistence\n";
@@ -63,39 +65,69 @@ static void AgyParsing(){
     assert(!ParseRfc3339("2026-11-29T12:02:12+08:60"));
     assert(!ParseRfc3339("2026-11-29T12:02:12Zextra"));
 
-    auto sample=Json::parse(R"({"groups":[{"buckets":[
-        {"bucketId":"3p-weekly","displayName":"Weekly Limit Remaining","window":"weekly","resetTime":"2026-12-06T03:04:07Z","remainingFraction":1},
-        {"bucketId":"3p-5h","displayName":"Five Hour Limit Remaining","window":"5h","resetTime":"2026-11-29T08:04:07Z","remainingFraction":1}],
-        "displayName":"Claude and GPT models","description":"Models within this group: Claude Opus, Claude Sonnet, GPT-OSS"}],"description":"..."})");
-    auto quota=ParseAgyQuota(sample);
-    assert(quota.windows[0].available && quota.windows[0].remaining==100 && quota.windows[0].reset==1795939447);
-    assert(quota.windows[1].available && quota.windows[1].remaining==100 && quota.windows[1].reset==1796526247);
-    sample["groups"].push_back(Json::parse(R"({"buckets":[
-        {"window":"5h","remainingFraction":0.4,"resetTime":"1970-01-01T08:00:01.999+08:00"},
-        {"window":"5h","remainingFraction":0.8,"resetTime":"1970-01-01T00:00:02Z"},
-        {"window":"weekly","remainingFraction":1.5}]})"));
-    quota=ParseAgyQuota(sample);
-    assert(quota.windows[0].remaining==40 && quota.windows[0].reset==1);
-    assert(quota.windows[1].remaining==100 && quota.windows[1].reset==1796526247);
+    const auto summary=Json::parse(R"({"groups":[{"displayName":"Claude and GPT models","buckets":[
+        {"bucketId":"3p-weekly","window":"weekly","resetTime":"2026-12-05T17:35:38Z","remainingFraction":0.9440057},
+        {"bucketId":"3p-5h","window":"5h","remainingFraction":1}]}]})");
+    auto quotas=ParseAgySummary(summary);
+    const auto& claude=quotas.claudeGpt.windows;
+    const auto& gemini=quotas.gemini.windows;
+    assert(claude[0].available && claude[0].remaining==100 && !claude[0].reset);
+    assert(claude[1].available && std::abs(claude[1].remaining-94.40057)<1e-8);
+    assert(claude[1].reset==ParseRfc3339("2026-12-05T17:35:38Z"));
+    assert(!gemini[0].available && !gemini[1].available);
+    assert(SelectAgyGroup(quotas,0)==AgyGroup::ClaudeGpt);
 
-    quota=ParseAgyQuota(Json::parse(R"({"groups":[null,{},{"buckets":[
-        {"window":"5h"},{"window":"5h","remainingFraction":"0.2"},{"remainingFraction":0},
-        {"window":"future","remainingFraction":0},{"window":"weekly","remainingFraction":-0.1}]}]})"));
-    assert(!quota.windows[0].available);
-    assert(quota.windows[1].available && quota.windows[1].remaining==0 && quota.windows[1].reset==0);
-    quota=ParseAgyQuota(Json::object());
-    assert(!quota.windows[0].available && !quota.windows[1].available);
-    for(auto [remaining,alert]:{std::pair{0.2,Alert::Normal},std::pair{0.199,Alert::Warning},
-        std::pair{0.1,Alert::Warning},std::pair{0.099,Alert::Critical}}){
-        sample["groups"][0]["buckets"][1]["remainingFraction"]=remaining;
-        auto w=ParseAgyQuota(sample).windows[0];
-        assert(QuotaAlert(w,true)==alert && QuotaAlert(w,false)==Alert::Normal);
-    }
-    std::cout<<"PASS: agy sample, lowest remaining, missing and unknown buckets, RFC3339, exact 80/80.1/90/90.1 alerts\n";
+    const auto models=Json::parse(R"({"buckets":[
+        {"modelId":"gemini-3-flash","tokenType":"WTUS","resetTime":"2026-11-29T06:21:53Z","remainingFraction":0.89696044},
+        {"modelId":"gemini-3-pro","resetTime":"2026-11-29T06:30:00Z","remainingFraction":0.95},
+        {"modelId":"gemini-3-other","remainingFraction":0.1},
+        {"modelId":"gemini-3-missing","resetTime":"2026-11-29T06:30:00Z"},
+        {"modelId":"claude-opus","resetTime":"2026-11-29T06:00:00Z","remainingFraction":0.05}]})");
+    quotas.gemini.windows[0]=ParseAgyGeminiFiveHour(models);
+    assert(gemini[0].available && std::abs(gemini[0].remaining-89.696044)<1e-8);
+    assert(gemini[0].reset==ParseRfc3339("2026-11-29T06:21:53Z"));
+    assert(SelectAgyGroup(quotas,0)==AgyGroup::Gemini);
+    assert(SelectAgyGroup(quotas,1)==AgyGroup::ClaudeGpt);
+    quotas.gemini.windows[1]=claude[1];
+    assert(SelectAgyGroup(quotas,1)==AgyGroup::Gemini);
+    quotas.claudeGpt.windows[0]={true,20,0};
+    assert(SelectAgyGroup(quotas,0)==AgyGroup::ClaudeGpt);
+    quotas={};
+    assert(!quotas.For(SelectAgyGroup(quotas,0)).windows[0].available);
+
+    quotas=ParseAgySummary(Json::parse(R"({"groups":[
+        {"displayName":"unrelated","buckets":[{"window":"5h","remainingFraction":0}]},
+        {"displayName":"GEMINI models","buckets":[{"window":"5h"},{"window":"weekly","remainingFraction":0.96}]},
+        {"displayName":"gPt Models","buckets":[{"window":"weekly","resetTime":"2026-12-05T17:35:38Z"}]}]})"));
+    assert(gemini[0].available && gemini[0].remaining==100 && !gemini[0].reset);
+    assert(gemini[1].available && gemini[1].remaining==96);
+    assert(!claude[1].available);
+    assert(ParseAgyProject(Json{{"cloudaicompanionProject","aicode-consumers"}})=="aicode-consumers");
+    assert(ParseAgyProject(Json{{"cloudaicompanionProject",{{"id","aicode-consumers"}}}})=="aicode-consumers");
+    assert(ParseAgyProject(Json::object()).empty());
+    std::cout<<"PASS: agy summary and model buckets, project formats, selection ties and unavailable windows, RFC3339\n";
+}
+
+static void TooltipFormatting(){
+    const long long now=100;
+    const Window five{true,75,now+3*3600+25*60};
+    const Window week{true,90,now+44*3600};
+    const Window noReset{true,100,0};
+    std::wstring text;
+    AppendQuotaTooltip(text,L"codex ",0,Percent(five,false),five,now,true);
+    AppendQuotaTooltip(text,L"codex ",1,Percent(week,false),week,now,true);
+    AppendQuotaTooltip(text,L"agy Gemini ",0,Percent(five,true),five,now,true);
+    AppendQuotaTooltip(text,L"agy Gemini ",1,L"N/A",{},now,true);
+    AppendQuotaTooltip(text,L"agy Claude/GPT ",0,Percent(noReset,true),noReset,now,true);
+    AppendQuotaTooltip(text,L"agy Claude/GPT ",1,Percent(week,true),week,now,true);
+    assert(text==L"codex 5h: 75% (resets in 3h 25m)\ncodex week: 90% (resets in 1d 20h)"
+        L"\nagy Gemini 5h: 25% (resets in 3h 25m)\nagy Gemini week: N/A"
+        L"\nagy Claude/GPT 5h: 0%\nagy Claude/GPT week: 10% (resets in 1d 20h)");
+    std::cout<<"PASS: six tooltip lines, used and remaining values, omitted reset suffixes\n";
 }
 
 static void AgyProxyRules(){
-    constexpr auto host=L"cloudcode-pa.googleapis.com";
+    constexpr auto host=L"daily-cloudcode-pa.googleapis.com";
     auto proxy=agy::ManualProxy(host,L"proxy.example:8080",L"<local>");
     assert(std::string_view(proxy.source)=="system-manual" && proxy.address==L"proxy.example:8080");
     proxy=agy::ManualProxy(host,L"http=a:1; HTTPS=b:2",L"other.example");
@@ -114,7 +146,7 @@ static int MockAppServer(){
     Sleep(200);
     const auto now=_time64(nullptr);
     std::cout<<Json{{"id",2},{"result",{{"rateLimits",{
-        {"primary",{{"windowDurationMins",300},{"usedPercent",12},{"resetsAt",now+4*3600+1800}}},
+        {"primary",{{"windowDurationMins",300},{"usedPercent",12},{"resetsAt",now+4*3600+1830}}},
         {"secondary",{{"windowDurationMins",10080},{"usedPercent",24},{"resetsAt",now+45*3600+1800}}}
     }}}}}.dump()<<std::endl;
     return 0;
@@ -153,14 +185,12 @@ static void TestPoll(ITMPlugin* plugin){
     }
     assert(ready && std::wstring(plugin->GetItem(1)->GetItemValueText())==L"76%");
     assert(std::wstring(plugin->GetItem(6)->GetItemValueText())==L"N/A");
-    assert(std::wstring(plugin->GetItem(2)->GetItemValueText())==L"4h");
+    assert(std::wstring(plugin->GetItem(2)->GetItemValueText())==L"4h 30m");
     assert(std::wstring(plugin->GetItem(3)->GetItemValueText())==L"1d 21h");
-    assert(std::wstring(plugin->GetItem(4)->GetItemValueText())==L"5h: 88%\n4h");
+    assert(std::wstring(plugin->GetItem(4)->GetItemValueText())==L"5h: 88%\n4h 30m");
     assert(std::wstring(plugin->GetItem(5)->GetItemValueText())==L"week: 76%\n1d 21h");
     const std::wstring tooltip=plugin->GetTooltipInfo();
-    assert(tooltip.find(L"5h: 88% (resets in 4h)")!=std::wstring::npos);
-    assert(tooltip.find(L"week: 76% (resets in 1d 21h)")!=std::wstring::npos);
-    assert(tooltip.find(L"agy ")==std::wstring::npos);
+    assert(tooltip==L"codex 5h: 88% (resets in 4h 30m)\ncodex week: 76% (resets in 1d 21h)");
     plugin->OnPluginCommand(0,nullptr,nullptr);
 }
 
@@ -171,6 +201,7 @@ int wmain(int argc,wchar_t** argv){
     assert(errorSummary["rpc_code"]==-32000 && errorSummary.dump().find("secret-test-value")==std::string::npos);
     assert(errorSummary["error_tags"].size()==3);
     AgyParsing();
+    TooltipFormatting();
     AgyProxyRules();
 
     Window w{true,76,1900000000};assert(Percent(w,false)==L"76%" && Percent(w,true)==L"24%");
@@ -187,11 +218,12 @@ int wmain(int argc,wchar_t** argv){
 
     for(bool weekly:{false,true}){
         assert(Countdown(0,100,weekly)==L"N/A");
-        assert(Countdown(100,100,weekly)==(weekly?L"0d 0h":L"0h"));
-        assert(Countdown(99,100,weekly)==(weekly?L"0d 0h":L"0h"));
-        assert(Countdown(3699,100,weekly)==(weekly?L"0d 0h":L"0h"));
-        assert(Countdown(3700,100,weekly)==(weekly?L"0d 1h":L"1h"));
+        assert(Countdown(100,100,weekly)==(weekly?L"0d 0h":L"0h 00m"));
+        assert(Countdown(99,100,weekly)==(weekly?L"0d 0h":L"0h 00m"));
+        assert(Countdown(3699,100,weekly)==(weekly?L"0d 0h":L"0h 59m"));
+        assert(Countdown(3700,100,weekly)==(weekly?L"0d 1h":L"1h 00m"));
     }
+    assert(Countdown(100+7*60,100,false)==L"0h 07m");
     assert(Countdown(100+86400+23*3600,100,true)==L"1d 23h");
     assert(Countdown(100+7*86400,100,true)==L"7d 0h");
     auto window=[](double used,int mins){return Json{{"usedPercent",used},{"windowDurationMins",mins},{"resetsAt",1900000000}};};
@@ -207,7 +239,7 @@ int wmain(int argc,wchar_t** argv){
     const wchar_t* names[]={L"5h额度",L"周额度",L"5h刷新时间",L"周额度刷新时间",L"5h两行块",L"周额度两行块"};
     const wchar_t* ids[]={L"quota_5h_remaining",L"quota_week_remaining",L"quota_5h_reset",L"quota_week_reset",L"quota_5h_block",L"quota_week_block"};
     const wchar_t* labels[]={L"5h: ",L"week: ",L"",L"",L"",L""};
-    const wchar_t* samples[]={L"100%",L"100%",L"23h",L"99d 23h",L"week: 100%",L"week: 100%"};
+    const wchar_t* samples[]={L"100%",L"100%",L"4h 59m",L"99d 23h",L"week: 100%",L"week: 100%"};
     for(int n=0;n<12;++n){
         auto item=p->GetItem(n);const int kind=n%6;const bool agy=n>=6;
         assert(item && item->GetItemName()==std::wstring(agy?L"agy ":L"")+names[kind]);
@@ -217,12 +249,12 @@ int wmain(int argc,wchar_t** argv){
         if(kind==2 || kind==3)assert(item->GetItemWidth()<p->GetItem(0)->GetItemWidth());
         assert(item->IsCustomDraw() && item->IsDoubleLineExclusive()==(kind>=4));
     }
-    assert(std::wstring(p->GetInfo(ITMPlugin::TMI_VERSION))==L"1.3.1");
+    assert(std::wstring(p->GetInfo(ITMPlugin::TMI_VERSION))==L"1.4.0");
     assert(std::wstring(p->GetCommandName(0))==L"立即刷新额度");
     if(argc>2 && std::wstring(argv[2])==L"--settings")Settings(p);
     else if(argc>2 && (std::wstring(argv[2])==L"--live" || std::wstring(argv[2])==L"--live-switch")){
         bool ready=false;for(int i=0;i<200;++i){p->DataRequired();if(std::wstring(p->GetItem(0)->GetItemValueText())!=L"..." && std::wstring(p->GetItem(1)->GetItemValueText())!=L"..."){ready=true;break;}Sleep(250);}assert(ready);
-        std::wstring tooltip=p->GetTooltipInfo();assert(tooltip.find(L"5h: ")==0);assert(tooltip.find(L"\nweek: ")!=std::wstring::npos);assert(tooltip.find(L"account/")==std::wstring::npos);
+        std::wstring tooltip=p->GetTooltipInfo();assert(tooltip.find(L"codex 5h: ")==0);assert(tooltip.find(L"\ncodex week: ")!=std::wstring::npos);assert(tooltip.find(L"account/")==std::wstring::npos);
         for(int n=0;n<6;++n)Print(std::wstring(p->GetItem(n)->GetItemName())+L" = "+p->GetItem(n)->GetItemValueText());
         assert(std::wstring(p->GetItem(0)->GetItemValueText())!=L"ERR");for(int n=0;n<2;++n)assert(std::wstring(p->GetItem(n)->GetItemValueText()).find(L'.')==std::wstring::npos);Print(p->GetTooltipInfo());
         if(std::wstring(argv[2])==L"--live-switch"){

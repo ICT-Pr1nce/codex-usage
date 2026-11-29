@@ -1,4 +1,4 @@
-# Codex Quota 1.3.1
+# Codex Quota 1.4.0
 
 TrafficMonitor 原生插件，显示已登录的 Codex 和 Antigravity (agy) 账号的真实额度。Codex 额度仍通过本地 app-server 读取。
 
@@ -12,24 +12,26 @@ Codex 查询需要可运行且已使用 ChatGPT 账号登录的原生 codex.exe�
 
 Codex 和 agy 各有六个可独立选择的显示项，包括 5h额度、周额度、5h刷新时间、周额度刷新时间、5h两行块、周额度两行块。agy 的六项在 TrafficMonitor 的项目列表中带有 `agy` 前缀。
 每个来源有四个单行项和两个双行块。TrafficMonitor 1.86 显示两个块时使用“水平排列”。
-额度显示整数，例如 `week: 76%`。单行刷新时间项只显示倒计时。5h 倒计时向下取整到小时，例如 `4h`，不足一小时显示 `0h`。周倒计时显示天数和小时，例如 `1d 21h`。两行块的第二行和悬浮提示使用相同的倒计时格式。悬浮提示先显示两行 Codex 结果，再显示两行带 `agy` 前缀的结果。停用 agy 时会省略其结果。
+额度显示整数，例如 `week: 76%`。单行刷新时间项只显示倒计时。5h 倒计时显示小时和分钟，例如 `3h 25m` 或 `0h 07m`。周倒计时显示天数和小时，例如 `1d 21h`。两行块的第二行和悬浮提示使用相同的倒计时格式。悬浮提示依次显示 Codex、agy Gemini 和 agy Claude/GPT 的 5h 与周额度。停用 agy 时会省略其四行结果。
 设置支持显示剩余量或使用量。告警始终根据服务器实际使用量判断。
 
 | 实际使用量 | 背景 | 数值文字 | Codex 标签 | agy 标签 |
 | --- | --- | --- | --- | --- |
-| ≤80% | 主题背景 | 主题文字色 | 白色 | 蓝色 `#409CFF` |
+| ≤80% | 主题背景 | Codex 使用主题色，Gemini 蓝色 `#409CFF`，Claude/GPT 橙色 `#FF9800` | 白色 | 蓝色 `#409CFF` |
 | >80% 且 ≤90% | 黄色 `#FFC107` | 白色 | 白色 | 深蓝 `#003CAA` |
 | >90% | 红色 `#C42B1C` | 白色 | 白色 | 浅蓝 `#AAD7FF` |
 
 阈值使用未取整的数值，因此实际 90.1% 会显示整数 90% 并呈红底。失效、缺失或已到重置时刻的数据不触发告警。
-查询间隔可选 5–1800 秒或 1–30 分钟，默认 60 秒。两个来源独立查询，每个来源的请求依次执行。插件菜单的“立即刷新额度”会触发两者刷新。
-设置保存于 `%APPDATA%/TrafficMonitor/CodexQuota.ini`。查询间隔和显示模式对两个来源生效。
+Codex 查询间隔可选 5–1800 秒或 1–30 分钟，默认 60 秒。agy 通过 `AgyRefreshSeconds` 单独设置，默认 300 秒，范围为 120–1800 秒。插件菜单的“立即刷新额度”会触发两者刷新。
+设置保存于 `%APPDATA%/TrafficMonitor/CodexQuota.ini`。显示模式对两个来源生效。
 
 ## Antigravity (agy)
 
-在 agy 中完成登录后，插件会在每次查询时从当前用户的 Windows 凭据管理器读取 `gemini:antigravity`。访问令牌过期时，插件调用已安装的 agy models，再读取当前会话。未找到登录时显示 `N/A`，登录失效时悬浮提示会提示重新登录。
+在 agy 中完成登录后，插件会在每次查询时从当前用户的 Windows 凭据管理器读取 `gemini:antigravity`。访问令牌过期时，插件调用已安装的 agy models，再读取当前会话。未找到登录时显示 `N/A`。
 
-两种 agy HTTPS 请求都使用 WinHTTP，按目标 URL 查询当前用户的系统代理设置。优先尝试自动配置脚本或自动检测，失败时使用系统手动代理及其绕过规则。未设置系统代理时按顺序尝试 `HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY`，均未设置时直连。查询由插件发起，无需运行 agy.exe。
+agy 配额请求使用 `daily-cloudcode-pa.googleapis.com`。插件加载后首次查询时通过 `loadCodeAssist` 获取项目 ID，缺省为 `aicode-consumers`。每次轮询读取分组和模型配额。任务栏分别比较两个分组的 5h 和周额度，显示相应窗口剩余量更低的分组。剩余量相同时优先显示 Gemini。Gemini 周额度在服务器未返回该窗口时显示 `N/A`。
+
+插件首次查询时通过 `agy --version` 获取已安装版本并缓存 User-Agent，读取失败时使用 1.5.20。agy HTTPS 请求使用 WinHTTP，按目标 URL 查询当前用户的系统代理设置。优先尝试自动配置脚本或自动检测，失败时使用系统手动代理及其绕过规则。未设置系统代理时按顺序尝试 `HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY`，均未设置时直连。额度查询由插件发起。
 
 “启用 Antigravity (agy) 额度查询”默认勾选，对应 `AgyEnabled=1`。取消勾选会停止 agy 查询。
 

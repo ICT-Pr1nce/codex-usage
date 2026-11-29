@@ -24,6 +24,10 @@ static fs::path ModuleDir(){ wchar_t b[32768]{};GetModuleFileNameW(moduleHandle,
 static fs::path UserConfig(){ return fs::path(Env(L"APPDATA"))/L"TrafficMonitor/CodexQuota.ini"; }
 static fs::path ActiveConfig(){ std::error_code ec;auto p=UserConfig();return fs::is_regular_file(p,ec)?p:ModuleDir()/L"CodexQuota.ini"; }
 static unsigned Refresh(){ return std::clamp(GetPrivateProfileIntW(L"CodexQuota",L"RefreshSeconds",60,ActiveConfig().c_str()),5u,1800u); }
+static unsigned AgyRefresh(){
+    const auto seconds=static_cast<int>(GetPrivateProfileIntW(L"CodexQuota",L"AgyRefreshSeconds",300,ActiveConfig().c_str()));
+    return std::clamp(seconds,120,1800);
+}
 static std::wstring ConfigPath(){ wchar_t p[32768]{};GetPrivateProfileStringW(L"CodexQuota",L"CodexPath",L"",p,32768,ActiveConfig().c_str());return p; }
 static bool ShowUsed(){return GetPrivateProfileIntW(L"CodexQuota",L"ShowUsed",0,ActiveConfig().c_str())!=0;}
 static bool AgyEnabled(){return GetPrivateProfileIntW(L"CodexQuota",L"AgyEnabled",1,ActiveConfig().c_str())!=0;}
@@ -38,7 +42,7 @@ static INT_PTR CALLBACK OptionsProc(HWND dialog,UINT message,WPARAM wp,LPARAM lp
             auto c=CreateWindowExW(0,cls,text,WS_CHILD|WS_VISIBLE|style,MulDiv(x,dpi,96),MulDiv(y,dpi,96),MulDiv(w,dpi,96),MulDiv(h,dpi,96),dialog,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),moduleHandle,nullptr);
             SendMessageW(c,WM_SETFONT,reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),TRUE);return c;
         };
-        add(L"STATIC",L"查询间隔（5 秒至 30 分钟）",0,16,14,400,24,0);
+        add(L"STATIC",L"Codex 查询间隔（5 秒至 30 分钟）",0,16,14,400,24,0);
         bool mins=o->seconds%60==0;auto value=std::to_wstring(mins?o->seconds/60:o->seconds);
         add(L"EDIT",value.c_str(),WS_BORDER|WS_TABSTOP|ES_NUMBER,16,44,145,27,100);
         auto combo=add(L"COMBOBOX",L"",WS_TABSTOP|CBS_DROPDOWNLIST,176,44,170,100,101);
@@ -65,10 +69,12 @@ static INT_PTR CALLBACK OptionsProc(HWND dialog,UINT message,WPARAM wp,LPARAM lp
         if(*path){std::error_code ec;fs::path p(path);if(!p.is_absolute() || p.extension()!=L".exe" || !fs::is_regular_file(p,ec)){MessageBoxW(dialog,L"请输入实际 codex.exe 的绝对路径，或留空。",L"程序路径",MB_OK|MB_ICONWARNING);return TRUE;}}
         bool showUsed=SendDlgItemMessageW(dialog,104,CB_GETCURSEL,0,0)==1;
         bool agyEnabled=IsDlgButtonChecked(dialog,105)==BST_CHECKED;
+        auto agySeconds=std::to_wstring(AgyRefresh());
         auto config=UserConfig();std::error_code ec;fs::create_directories(config.parent_path(),ec);
         auto value=std::to_wstring(seconds);
         if(ec || !WritePrivateProfileStringW(L"CodexQuota",L"CodexPath",path,config.c_str()) ||
            !WritePrivateProfileStringW(L"CodexQuota",L"RefreshSeconds",value.c_str(),config.c_str()) ||
+           !WritePrivateProfileStringW(L"CodexQuota",L"AgyRefreshSeconds",agySeconds.c_str(),config.c_str()) ||
            !WritePrivateProfileStringW(L"CodexQuota",L"ShowUsed",showUsed?L"1":L"0",config.c_str()) ||
            !WritePrivateProfileStringW(L"CodexQuota",L"AgyEnabled",agyEnabled?L"1":L"0",config.c_str())){
             MessageBoxW(dialog,L"配置保存失败，请检查配置目录权限。",L"Codex Quota",MB_OK|MB_ICONERROR);return TRUE;
@@ -93,12 +99,12 @@ public:
     }
     const wchar_t* GetItemValueText()const override;
     const wchar_t* GetItemValueSampleText()const override{
-        static const wchar_t* samples[]={L"100%",L"100%",L"23h",L"99d 23h",L"week: 100%",L"week: 100%"};
+        static const wchar_t* samples[]={L"100%",L"100%",L"4h 59m",L"99d 23h",L"week: 100%",L"week: 100%"};
         return samples[Kind()];
     }
     bool IsCustomDraw()const override{return true;}
     int IsDoubleLineExclusive()const override{return Kind()>=4?1:0;}
-    int GetItemWidth()const override{return Kind()==2?58:Kind()==3?78:106;}
+    int GetItemWidth()const override{return Kind()==2?74:Kind()==3?78:106;}
     int GetItemWidthEx(void* dc)const override;
     void DrawItem(void* dc,int x,int y,int w,int h,bool dark)override;
 };
@@ -151,7 +157,7 @@ class CodexQuery {
         process.h=pi.hProcess;Handle thread;thread.h=pi.hThread;
         if(!AssignProcessToJobObject(job.h,process.h) || ResumeThread(thread.h)==static_cast<DWORD>(-1))return L"无法运行查询进程";
         stage=1;deadline=GetTickCount64()+45000;
-        if(!Send("{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"trafficmonitor_codex_quota\",\"version\":\"1.3.1\"}}}\n"))return L"初始化通信失败";
+        if(!Send("{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"trafficmonitor_codex_quota\",\"version\":\"1.4.0\"}}}\n"))return L"初始化通信失败";
         return nullptr;
     }
     std::optional<QueryResult> Receive(const Json& message){
@@ -211,14 +217,17 @@ class Plugin:public ITMPlugin {
         Handle cancel;
         QueryResult result;
         ULONGLONG next=0,fetched=0;
+        unsigned interval;
+
+        explicit Poll(unsigned seconds):interval(seconds){}
     };
     std::mutex lock;
     Item items[ItemCount]={
         {*this,0},{*this,1},{*this,2},{*this,3},{*this,4},{*this,5},
         {*this,6},{*this,7},{*this,8},{*this,9},{*this,10},{*this,11}
     };
-    Poll codexPoll,agyPoll;
-    unsigned interval=Refresh();
+    Poll codexPoll{Refresh()},agyPoll{AgyRefresh()};
+    std::string agyProject;
     bool showUsed=ShowUsed(),agyEnabled=AgyEnabled();
     COLORREF textColor=RGB(0,0,0);bool hasColor=false;
 
@@ -230,7 +239,7 @@ class Plugin:public ITMPlugin {
     }
     void StartPoll(Poll& poll,PTP_SIMPLE_CALLBACK query,ULONGLONG now){
         if(poll.cancel.h || now<poll.next)return;
-        poll.next=now+static_cast<ULONGLONG>(interval)*1000;
+        poll.next=now+static_cast<ULONGLONG>(poll.interval)*1000;
         poll.cancel.h=CreateEventW(nullptr,TRUE,FALSE,nullptr);
         HMODULE reference=nullptr;
         if(poll.cancel.h && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
@@ -249,13 +258,20 @@ class Plugin:public ITMPlugin {
         const auto started=GetTickCount64();
         QueryResult result{{},QueryState::Error};
         try{
-            if(isAgy)result=agy::Query(cancel);
+            if(isAgy){
+                const auto seconds=AgyRefresh();
+                {
+                    std::lock_guard<std::mutex> g(lock);
+                    if(!agy::Cancelled(cancel))poll.interval=seconds;
+                }
+                result=agy::Query(agyProject,cancel);
+            }
             else {
                 auto seconds=Refresh();
                 bool used=ShowUsed();
                 {
                     std::lock_guard<std::mutex> g(lock);
-                    if(!agy::Cancelled(cancel)){interval=seconds;showUsed=used;}
+                    if(!agy::Cancelled(cancel)){poll.interval=seconds;showUsed=used;}
                 }
                 result=CodexQuery().Run(cancel);
             }
@@ -268,15 +284,20 @@ class Plugin:public ITMPlugin {
         if(!agy::Cancelled(cancel)){
             poll.result=result;
             poll.fetched=GetTickCount64();
-            if(poll.next)poll.next=poll.fetched+static_cast<ULONGLONG>(interval)*1000;
+            if(poll.next)poll.next=poll.fetched+static_cast<ULONGLONG>(poll.interval)*1000;
         }
         poll.cancel.close();
     }
     bool Fresh(const Poll& poll)const{
         return poll.result.state==QueryState::Ready &&
-            GetTickCount64()-poll.fetched<=static_cast<ULONGLONG>(interval)*1000+45000;
+            GetTickCount64()-poll.fetched<=static_cast<ULONGLONG>(poll.interval)*1000+45000;
     }
-    std::wstring ValueLocked(const Poll& poll,int window,bool reset)const{
+    const Window& SelectedWindow(const Poll& poll,int index)const{
+        if(&poll!=&agyPoll)return poll.result.quota.windows[index];
+        const auto& quotas=poll.result.agy;
+        return quotas.For(SelectAgyGroup(quotas,index)).windows[index];
+    }
+    std::wstring ValueLocked(const Poll& poll,const Window& w,int index,bool reset,long long now)const{
         if(&poll==&agyPoll && !agyEnabled)return L"N/A";
         switch(poll.result.state){
         case QueryState::Pending:return L"...";
@@ -285,14 +306,11 @@ class Plugin:public ITMPlugin {
         case QueryState::Ready:break;
         }
         if(!Fresh(poll))return L"STALE";
-        const auto& w=poll.result.quota.windows[window];
         if(!w.available)return L"N/A";
-        const auto now=_time64(nullptr);
-        if(reset)return Countdown(w.reset,now,window==1);
+        if(reset)return Countdown(w.reset,now,index==1);
         if(w.reset>0 && now>=w.reset)return L"...";
         return Percent(w,showUsed);
     }
-    static const wchar_t* WindowLabel(int window){return window?L"week: ":L"5h: ";}
 public:
     Plugin(){Diagnostic("plugin_loaded");}
     IPluginItem* GetItem(int n)override{return n>=0 && n<ItemCount?&items[n]:nullptr;}
@@ -306,28 +324,28 @@ public:
         std::lock_guard<std::mutex> g(lock);
         const auto& poll=n>=ItemsPerProvider?agyPoll:codexPoll;
         int kind=n%ItemsPerProvider,window=kind%2;
-        if(kind<4)return ValueLocked(poll,window,kind>=2);
-        return std::wstring(WindowLabel(window))+ValueLocked(poll,window,false)+L"\n"+ValueLocked(poll,window,true);
+        const auto& selected=SelectedWindow(poll,window);
+        const auto now=_time64(nullptr);
+        if(kind<4)return ValueLocked(poll,selected,window,kind>=2,now);
+        return std::wstring(WindowLabel(window))+ValueLocked(poll,selected,window,false,now)+
+            L"\n"+ValueLocked(poll,selected,window,true,now);
     }
     void OnExtenedInfo(ExtendedInfoIndex index,const wchar_t* data)override{if(index==EI_VALUE_TEXT_COLOR && data){std::lock_guard<std::mutex> g(lock);textColor=wcstoul(data,nullptr,10);hasColor=true;}}
-    const wchar_t* GetInfo(PluginInfoIndex n)override{switch(n){case TMI_NAME:return L"Codex Quota";case TMI_DESCRIPTION:return L"Codex 和 Antigravity 账号额度与重置倒计时";case TMI_AUTHOR:return L"CodexQuota contributors";case TMI_COPYRIGHT:return L"MIT (original code)";case TMI_VERSION:return L"1.3.1";case TMI_URL:return L"https://learn.chatgpt.com/docs/app-server";default:return L"";}}
+    const wchar_t* GetInfo(PluginInfoIndex n)override{switch(n){case TMI_NAME:return L"Codex Quota";case TMI_DESCRIPTION:return L"Codex 和 Antigravity 账号额度与重置倒计时";case TMI_AUTHOR:return L"CodexQuota contributors";case TMI_COPYRIGHT:return L"MIT (original code)";case TMI_VERSION:return L"1.4.0";case TMI_URL:return L"https://learn.chatgpt.com/docs/app-server";default:return L"";}}
     const wchar_t* GetTooltipInfo()override{
         thread_local std::wstring text;std::lock_guard<std::mutex> g(lock);text.clear();
-        auto append=[&](const Poll& poll,bool isAgy){
+        const auto now=_time64(nullptr);
+        auto append=[&](const Poll& poll,const Quota& quota,const wchar_t* label){
             for(int i=0;i<2;++i){
-                if(!text.empty())text+=L"\n";
-                if(isAgy)text+=L"agy ";
-                text+=WindowLabel(i);
-                text+=ValueLocked(poll,i,false);
-                auto reset=ValueLocked(poll,i,true);
-                if(reset!=L"N/A" && reset!=L"ERR" && reset!=L"..." && reset!=L"STALE")
-                    text+=L" (resets in "+reset+L")";
-                if(isAgy && i==0 && *poll.result.message)
-                    text+=std::wstring(L" (")+poll.result.message+L")";
+                const auto& window=quota.windows[i];
+                AppendQuotaTooltip(text,label,i,ValueLocked(poll,window,i,false,now),window,now,Fresh(poll));
             }
         };
-        append(codexPoll,false);
-        if(agyEnabled)append(agyPoll,true);
+        append(codexPoll,codexPoll.result.quota,L"codex ");
+        if(agyEnabled){
+            append(agyPoll,agyPoll.result.agy.gemini,L"agy Gemini ");
+            append(agyPoll,agyPoll.result.agy.claudeGpt,L"agy Claude/GPT ");
+        }
         return text.c_str();
     }
     DisplayFrame Frame(int n,bool dark){
@@ -336,11 +354,12 @@ public:
         frame.agy=n>=ItemsPerProvider;frame.doubleLine=kind>=4;
         const auto& poll=frame.agy?agyPoll:codexPoll;
         frame.label=frame.doubleLine?WindowLabel(window):items[n].GetItemLableText();
-        frame.lines[0]=ValueLocked(poll,window,kind==2 || kind==3);
-        if(frame.doubleLine)frame.lines[1]=ValueLocked(poll,window,true);
-        const auto& w=poll.result.quota.windows[window];
-        bool fresh=Fresh(poll) && (!frame.agy || w.reset>0);
-        if(w.reset>0 && _time64(nullptr)>=w.reset)fresh=false;
+        const auto& w=SelectedWindow(poll,window);
+        const auto now=_time64(nullptr);
+        frame.lines[0]=ValueLocked(poll,w,window,kind==2 || kind==3,now);
+        if(frame.doubleLine)frame.lines[1]=ValueLocked(poll,w,window,true,now);
+        if(frame.agy)frame.agyGroup=SelectAgyGroup(poll.result.agy,window);
+        const bool fresh=Fresh(poll) && (!frame.agy || agyEnabled) && (w.reset<=0 || now<w.reset);
         frame.alert=QuotaAlert(w,fresh);
         frame.normalText=hasColor?textColor:dark?RGB(240,240,240):RGB(20,20,20);
         return frame;
@@ -364,7 +383,7 @@ public:
         DialogBoxIndirectParamW(moduleHandle,dialog,static_cast<HWND>(parent),OptionsProc,reinterpret_cast<LPARAM>(&options));
         if(!options.saved)return OR_OPTION_UNCHANGED;
         std::lock_guard<std::mutex> g(lock);
-        interval=options.seconds;showUsed=options.showUsed;agyEnabled=options.agyEnabled;
+        codexPoll.interval=options.seconds;agyPoll.interval=AgyRefresh();showUsed=options.showUsed;agyEnabled=options.agyEnabled;
         codexPoll.next=agyPoll.next=0;
         if(codexPoll.cancel.h)SetEvent(codexPoll.cancel.h);
         if(!agyEnabled){
