@@ -88,14 +88,17 @@ public:
     const wchar_t* GetItemName()const override{return ItemName(index);}
     const wchar_t* GetItemId()const override{return ItemId(index);}
     const wchar_t* GetItemLableText()const override{
-        static const wchar_t* labels[]={L"5h: ",L"week: ",L"5h reset: ",L"week reset: ",L"",L""};
+        static const wchar_t* labels[]={L"5h: ",L"week: ",L"",L"",L"",L""};
         return labels[Kind()];
     }
     const wchar_t* GetItemValueText()const override;
-    const wchar_t* GetItemValueSampleText()const override{return Kind()<2?L"100%":Kind()<4?L"99d 23h":L"week: 100%";}
+    const wchar_t* GetItemValueSampleText()const override{
+        static const wchar_t* samples[]={L"100%",L"100%",L"23h",L"99d 23h",L"week: 100%",L"week: 100%"};
+        return samples[Kind()];
+    }
     bool IsCustomDraw()const override{return true;}
     int IsDoubleLineExclusive()const override{return Kind()>=4?1:0;}
-    int GetItemWidth()const override{return Kind()==2 || Kind()==3?170:106;}
+    int GetItemWidth()const override{return Kind()==2?58:Kind()==3?78:106;}
     int GetItemWidthEx(void* dc)const override;
     void DrawItem(void* dc,int x,int y,int w,int h,bool dark)override;
 };
@@ -148,7 +151,7 @@ class CodexQuery {
         process.h=pi.hProcess;Handle thread;thread.h=pi.hThread;
         if(!AssignProcessToJobObject(job.h,process.h) || ResumeThread(thread.h)==static_cast<DWORD>(-1))return L"无法运行查询进程";
         stage=1;deadline=GetTickCount64()+45000;
-        if(!Send("{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"trafficmonitor_codex_quota\",\"version\":\"1.3.0\"}}}\n"))return L"初始化通信失败";
+        if(!Send("{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"trafficmonitor_codex_quota\",\"version\":\"1.3.1\"}}}\n"))return L"初始化通信失败";
         return nullptr;
     }
     std::optional<QueryResult> Receive(const Json& message){
@@ -285,7 +288,7 @@ class Plugin:public ITMPlugin {
         const auto& w=poll.result.quota.windows[window];
         if(!w.available)return L"N/A";
         const auto now=_time64(nullptr);
-        if(reset)return Countdown(w.reset,now);
+        if(reset)return Countdown(w.reset,now,window==1);
         if(w.reset>0 && now>=w.reset)return L"...";
         return Percent(w,showUsed);
     }
@@ -307,7 +310,7 @@ public:
         return std::wstring(WindowLabel(window))+ValueLocked(poll,window,false)+L"\n"+ValueLocked(poll,window,true);
     }
     void OnExtenedInfo(ExtendedInfoIndex index,const wchar_t* data)override{if(index==EI_VALUE_TEXT_COLOR && data){std::lock_guard<std::mutex> g(lock);textColor=wcstoul(data,nullptr,10);hasColor=true;}}
-    const wchar_t* GetInfo(PluginInfoIndex n)override{switch(n){case TMI_NAME:return L"Codex Quota";case TMI_DESCRIPTION:return L"Codex 和 Antigravity 账号额度与重置倒计时";case TMI_AUTHOR:return L"CodexQuota contributors";case TMI_COPYRIGHT:return L"MIT (original code)";case TMI_VERSION:return L"1.3.0";case TMI_URL:return L"https://learn.chatgpt.com/docs/app-server";default:return L"";}}
+    const wchar_t* GetInfo(PluginInfoIndex n)override{switch(n){case TMI_NAME:return L"Codex Quota";case TMI_DESCRIPTION:return L"Codex 和 Antigravity 账号额度与重置倒计时";case TMI_AUTHOR:return L"CodexQuota contributors";case TMI_COPYRIGHT:return L"MIT (original code)";case TMI_VERSION:return L"1.3.1";case TMI_URL:return L"https://learn.chatgpt.com/docs/app-server";default:return L"";}}
     const wchar_t* GetTooltipInfo()override{
         thread_local std::wstring text;std::lock_guard<std::mutex> g(lock);text.clear();
         auto append=[&](const Poll& poll,bool isAgy){
@@ -380,6 +383,11 @@ int Item::GetItemWidthEx(void* context)const{
     if(!context)return 0;auto dc=static_cast<HDC>(context);SIZE size{};
     std::wstring sample=std::wstring(GetItemLableText())+GetItemValueSampleText();
     GetTextExtentPoint32W(dc,sample.c_str(),static_cast<int>(sample.size()),&size);
+    if(Kind()==2 || Kind()==3){
+        SIZE status{};
+        GetTextExtentPoint32W(dc,L"STALE",5,&status);
+        size.cx=std::max(size.cx,status.cx);
+    }
     return size.cx+MulDiv(14,GetDeviceCaps(dc,LOGPIXELSX),96);
 }
 void Item::DrawItem(void* context,int x,int y,int w,int h,bool dark){

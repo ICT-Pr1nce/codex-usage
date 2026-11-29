@@ -112,10 +112,10 @@ static int MockAppServer(){
     if(!std::getline(std::cin,line) || Json::parse(line).value("method","")!="initialized")return 2;
     if(!std::getline(std::cin,line) || Json::parse(line).value("method","")!="account/rateLimits/read")return 3;
     Sleep(200);
-    const auto reset=_time64(nullptr)+2*3600;
+    const auto now=_time64(nullptr);
     std::cout<<Json{{"id",2},{"result",{{"rateLimits",{
-        {"primary",{{"windowDurationMins",300},{"usedPercent",12},{"resetsAt",reset}}},
-        {"secondary",{{"windowDurationMins",10080},{"usedPercent",24},{"resetsAt",reset}}}
+        {"primary",{{"windowDurationMins",300},{"usedPercent",12},{"resetsAt",now+4*3600+1800}}},
+        {"secondary",{{"windowDurationMins",10080},{"usedPercent",24},{"resetsAt",now+45*3600+1800}}}
     }}}}}.dump()<<std::endl;
     return 0;
 }
@@ -153,7 +153,14 @@ static void TestPoll(ITMPlugin* plugin){
     }
     assert(ready && std::wstring(plugin->GetItem(1)->GetItemValueText())==L"76%");
     assert(std::wstring(plugin->GetItem(6)->GetItemValueText())==L"N/A");
-    assert(std::wstring(plugin->GetTooltipInfo()).find(L"agy ")==std::wstring::npos);
+    assert(std::wstring(plugin->GetItem(2)->GetItemValueText())==L"4h");
+    assert(std::wstring(plugin->GetItem(3)->GetItemValueText())==L"1d 21h");
+    assert(std::wstring(plugin->GetItem(4)->GetItemValueText())==L"5h: 88%\n4h");
+    assert(std::wstring(plugin->GetItem(5)->GetItemValueText())==L"week: 76%\n1d 21h");
+    const std::wstring tooltip=plugin->GetTooltipInfo();
+    assert(tooltip.find(L"5h: 88% (resets in 4h)")!=std::wstring::npos);
+    assert(tooltip.find(L"week: 76% (resets in 1d 21h)")!=std::wstring::npos);
+    assert(tooltip.find(L"agy ")==std::wstring::npos);
     plugin->OnPluginCommand(0,nullptr,nullptr);
 }
 
@@ -178,7 +185,15 @@ int wmain(int argc,wchar_t** argv){
     auto warning=DisplayFrame{};warning.alert=Alert::Warning;assert(FrameText(warning)==RGB(255,255,255));
     warning.alert=Alert::Critical;assert(FrameText(warning)==RGB(255,255,255));
 
-    assert(Countdown(0,100)==L"N/A");assert(Countdown(100,100)==L"0d 0h");assert(Countdown(99,100)==L"0d 0h");assert(Countdown(3699,100)==L"0d 0h");assert(Countdown(3700,100)==L"0d 1h");assert(Countdown(100+86400+23*3600,100)==L"1d 23h");assert(Countdown(100+7*86400,100)==L"7d 0h");
+    for(bool weekly:{false,true}){
+        assert(Countdown(0,100,weekly)==L"N/A");
+        assert(Countdown(100,100,weekly)==(weekly?L"0d 0h":L"0h"));
+        assert(Countdown(99,100,weekly)==(weekly?L"0d 0h":L"0h"));
+        assert(Countdown(3699,100,weekly)==(weekly?L"0d 0h":L"0h"));
+        assert(Countdown(3700,100,weekly)==(weekly?L"0d 1h":L"1h"));
+    }
+    assert(Countdown(100+86400+23*3600,100,true)==L"1d 23h");
+    assert(Countdown(100+7*86400,100,true)==L"7d 0h");
     auto window=[](double used,int mins){return Json{{"usedPercent",used},{"windowDurationMins",mins},{"resetsAt",1900000000}};};
     Json j={{"rateLimits",{{"primary",window(20,300)},{"secondary",window(73,10080)}}}};auto q=ParseQuota(j);assert(q.windows[0].remaining==80 && q.windows[1].remaining==27);
     j["rateLimitsByLimitId"]={{"codex",{{"primary",window(21,10080)},{"secondary",nullptr}}}};q=ParseQuota(j);assert(!q.windows[0].available && q.windows[1].remaining==79);
@@ -191,15 +206,18 @@ int wmain(int argc,wchar_t** argv){
     auto dll=LoadLibraryW(argv[1]);if(!dll){std::cerr<<"LoadLibrary failed "<<GetLastError()<<std::endl;return 3;}auto entry=reinterpret_cast<ITMPlugin*(*)()>(GetProcAddress(dll,"TMPluginGetInstance"));assert(entry);auto p=entry();assert(p==entry() && !p->GetItem(-1) && !p->GetItem(12));
     const wchar_t* names[]={L"5h额度",L"周额度",L"5h刷新时间",L"周额度刷新时间",L"5h两行块",L"周额度两行块"};
     const wchar_t* ids[]={L"quota_5h_remaining",L"quota_week_remaining",L"quota_5h_reset",L"quota_week_reset",L"quota_5h_block",L"quota_week_block"};
-    const wchar_t* labels[]={L"5h: ",L"week: ",L"5h reset: ",L"week reset: ",L"",L""};
+    const wchar_t* labels[]={L"5h: ",L"week: ",L"",L"",L"",L""};
+    const wchar_t* samples[]={L"100%",L"100%",L"23h",L"99d 23h",L"week: 100%",L"week: 100%"};
     for(int n=0;n<12;++n){
         auto item=p->GetItem(n);const int kind=n%6;const bool agy=n>=6;
         assert(item && item->GetItemName()==std::wstring(agy?L"agy ":L"")+names[kind]);
         assert(item->GetItemId()==std::wstring(agy?L"agy_":L"codex_")+ids[kind]);
         assert(item->GetItemLableText()==std::wstring(labels[kind]));
+        assert(item->GetItemValueSampleText()==std::wstring(samples[kind]));
+        if(kind==2 || kind==3)assert(item->GetItemWidth()<p->GetItem(0)->GetItemWidth());
         assert(item->IsCustomDraw() && item->IsDoubleLineExclusive()==(kind>=4));
     }
-    assert(std::wstring(p->GetInfo(ITMPlugin::TMI_VERSION))==L"1.3.0");
+    assert(std::wstring(p->GetInfo(ITMPlugin::TMI_VERSION))==L"1.3.1");
     assert(std::wstring(p->GetCommandName(0))==L"立即刷新额度");
     if(argc>2 && std::wstring(argv[2])==L"--settings")Settings(p);
     else if(argc>2 && (std::wstring(argv[2])==L"--live" || std::wstring(argv[2])==L"--live-switch")){

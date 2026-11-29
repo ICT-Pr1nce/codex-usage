@@ -27,24 +27,26 @@ int wmain(int argc,wchar_t** argv){
     for(int state=0;state<3;++state){
         const int x=8+state*195;
         const Window window{true,100-used[state],1900000000};
-        for(int isAgy=0;isAgy<2;++isAgy)for(int mode=0;mode<2;++mode)for(int block=0;block<2;++block){
+        for(int isAgy=0;isAgy<2;++isAgy)for(int weekly=0;weekly<2;++weekly)for(int kind=0;kind<3;++kind){
+            const bool resetOnly=kind==1,block=kind==2;
+            const auto reset=weekly?L"1d 21h":L"4h";
             DisplayFrame frame;
             frame.agy=isAgy!=0;
-            frame.doubleLine=block!=0;
+            frame.doubleLine=block;
             frame.normalText=theme;
             frame.alert=QuotaAlert(window,true);
-            frame.label=block || !mode?L"week: ":L"5h reset: ";
-            frame.lines={block || !mode?Percent(window,mode!=0):L"6d 13h",L"6d 13h"};
-            const int y=8+isAgy*240+mode*115+block*40,h=block?62:29,w=180,row=block?h/2:h;
+            frame.label=resetOnly?L"":weekly?L"week: ":L"5h: ";
+            frame.lines={resetOnly?reset:Percent(window,weekly!=0),reset};
+            const int y=8+isAgy*240+weekly*119+kind*29,h=block?60:26,w=180,row=block?h/2:h;
             PaintFrame(dc,x,y,w,h,frame);
             GdiFlush();
             const COLORREF label=isAgy?agyLabels[state]:white,value=state?white:theme;
             SIZE extent{};
-            GetTextExtentPoint32W(dc,frame.label.c_str(),static_cast<int>(frame.label.size()),&extent);
+            if(!resetOnly)GetTextExtentPoint32W(dc,frame.label.c_str(),static_cast<int>(frame.label.size()),&extent);
             const int split=x+padding+extent.cx;
             assert(GetPixel(dc,x+w-6,y+h/2)==backgrounds[state]);
             assert(GetPixel(dc,x-1,y+h/2)==dark);
-            assert(HasColor(dc,x+padding,y,split,y+row,label));
+            if(!resetOnly)assert(HasColor(dc,x+padding,y,split,y+row,label));
             assert(HasColor(dc,split,y,x+w-padding,y+row,value));
             if(label!=value){
                 assert(!HasColor(dc,x+padding,y,split,y+row,value));
@@ -58,6 +60,6 @@ int wmain(int argc,wchar_t** argv){
     }
     if(argc>1){GdiFlush();BITMAPFILEHEADER head{};head.bfType=0x4d42;head.bfOffBits=sizeof(head)+sizeof(BITMAPINFOHEADER);head.bfSize=head.bfOffBits+width*height*4;std::ofstream out(argv[1],std::ios::binary);out.write(reinterpret_cast<const char*>(&head),sizeof(head));out.write(reinterpret_cast<const char*>(&info.bmiHeader),sizeof(BITMAPINFOHEADER));out.write(static_cast<const char*>(pixels),width*height*4);}
     SelectObject(dc,prev);DeleteObject(handle);SelectObject(dc,old);DeleteObject(bitmap);DeleteObject(background);DeleteDC(dc);
-    std::cout<<"PASS: white Codex labels, three agy blues, theme/white values, unchanged backgrounds, single/double GDI pixels\n";
+    std::cout<<"PASS: value-only resets, white Codex labels, three agy blues, theme/white values, alert backgrounds, single/double GDI pixels\n";
     return 0;
 }

@@ -108,11 +108,12 @@ inline Quota ParseAgyQuota(const Json& result) {
     return quota;
 }
 
-// Whole remaining days and hours; round down and refresh from wall-clock time.
-inline std::wstring Countdown(long long reset,long long now) {
+// Round down to whole hours; split weekly countdowns into days and hours.
+inline std::wstring Countdown(long long reset,long long now,bool weekly) {
     if(reset<=0) return L"N/A";
-    auto seconds=reset>now?reset-now:0;
-    return std::to_wstring(seconds/86400)+L"d "+std::to_wstring((seconds%86400)/3600)+L"h";
+    auto hours=reset>now?(reset-now)/3600:0;
+    if(!weekly)return std::to_wstring(hours)+L"h";
+    return std::to_wstring(hours/24)+L"d "+std::to_wstring(hours%24)+L"h";
 }
 constexpr int ItemsPerProvider=6;
 constexpr int ItemCount=2*ItemsPerProvider;
