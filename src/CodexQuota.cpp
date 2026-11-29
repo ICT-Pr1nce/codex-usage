@@ -88,7 +88,7 @@ static INT_PTR CALLBACK OptionsProc(HWND dialog,UINT message,WPARAM wp,LPARAM lp
 class Plugin;
 class Item:public IPluginItem {
     Plugin& owner;int index;
-    int Kind()const{return index%ItemsPerProvider;}
+    int Kind()const{return index%ItemsPerView;}
 public:
     Item(Plugin& p,int n):owner(p),index(n){}
     const wchar_t* GetItemName()const override{return ItemName(index);}
@@ -157,7 +157,7 @@ class CodexQuery {
         process.h=pi.hProcess;Handle thread;thread.h=pi.hThread;
         if(!AssignProcessToJobObject(job.h,process.h) || ResumeThread(thread.h)==static_cast<DWORD>(-1))return L"无法运行查询进程";
         stage=1;deadline=GetTickCount64()+45000;
-        if(!Send("{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"trafficmonitor_codex_quota\",\"version\":\"1.4.1\"}}}\n"))return L"初始化通信失败";
+        if(!Send("{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"trafficmonitor_codex_quota\",\"version\":\"1.5.0\"}}}\n"))return L"初始化通信失败";
         return nullptr;
     }
     std::optional<QueryResult> Receive(const Json& message){
@@ -224,7 +224,9 @@ class Plugin:public ITMPlugin {
     std::mutex lock;
     Item items[ItemCount]={
         {*this,0},{*this,1},{*this,2},{*this,3},{*this,4},{*this,5},
-        {*this,6},{*this,7},{*this,8},{*this,9},{*this,10},{*this,11}
+        {*this,6},{*this,7},{*this,8},{*this,9},{*this,10},{*this,11},
+        {*this,12},{*this,13},{*this,14},{*this,15},{*this,16},{*this,17},
+        {*this,18},{*this,19},{*this,20},{*this,21},{*this,22},{*this,23}
     };
     Poll codexPoll{Refresh()},agyPoll{AgyRefresh()};
     std::string agyProject;
@@ -292,10 +294,10 @@ class Plugin:public ITMPlugin {
         return poll.result.state==QueryState::Ready &&
             GetTickCount64()-poll.fetched<=static_cast<ULONGLONG>(poll.interval)*1000+45000;
     }
-    const Window& SelectedWindow(const Poll& poll,int index)const{
-        if(&poll!=&agyPoll)return poll.result.quota.windows[index];
-        const auto& quotas=poll.result.agy;
-        return quotas.For(SelectAgyGroup(quotas,index)).windows[index];
+    const Window& SelectedWindow(const Poll& poll,QuotaView view,int window,AgyGroup& group)const{
+        if(view==QuotaView::Codex)return poll.result.quota.windows[window];
+        group=GroupForView(view,poll.result.agy,window);
+        return poll.result.agy.For(group).windows[window];
     }
     std::wstring ValueLocked(const Poll& poll,const Window& w,int index,bool reset,long long now)const{
         if(&poll==&agyPoll && !agyEnabled)return L"N/A";
@@ -322,16 +324,17 @@ public:
     }
     std::wstring Value(int n){
         std::lock_guard<std::mutex> g(lock);
-        const auto& poll=n>=ItemsPerProvider?agyPoll:codexPoll;
-        int kind=n%ItemsPerProvider,window=kind%2;
-        const auto& selected=SelectedWindow(poll,window);
+        const auto& poll=n>=ItemsPerView?agyPoll:codexPoll;
+        int kind=n%ItemsPerView,window=kind%2;
+        AgyGroup group{};
+        const auto& selected=SelectedWindow(poll,ViewForItem(n),window,group);
         const auto now=_time64(nullptr);
         if(kind<4)return ValueLocked(poll,selected,window,kind>=2,now);
         return std::wstring(WindowLabel(window))+ValueLocked(poll,selected,window,false,now)+
             L"\n"+ValueLocked(poll,selected,window,true,now);
     }
     void OnExtenedInfo(ExtendedInfoIndex index,const wchar_t* data)override{if(index==EI_VALUE_TEXT_COLOR && data){std::lock_guard<std::mutex> g(lock);textColor=wcstoul(data,nullptr,10);hasColor=true;}}
-    const wchar_t* GetInfo(PluginInfoIndex n)override{switch(n){case TMI_NAME:return L"Codex Quota";case TMI_DESCRIPTION:return L"Codex 和 Antigravity 账号额度与重置倒计时";case TMI_AUTHOR:return L"CodexQuota contributors";case TMI_COPYRIGHT:return L"MIT (original code)";case TMI_VERSION:return L"1.4.1";case TMI_URL:return L"https://learn.chatgpt.com/docs/app-server";default:return L"";}}
+    const wchar_t* GetInfo(PluginInfoIndex n)override{switch(n){case TMI_NAME:return L"Codex Quota";case TMI_DESCRIPTION:return L"Codex 和 Antigravity 账号额度与重置倒计时";case TMI_AUTHOR:return L"CodexQuota contributors";case TMI_COPYRIGHT:return L"MIT (original code)";case TMI_VERSION:return L"1.5.0";case TMI_URL:return L"https://learn.chatgpt.com/docs/app-server";default:return L"";}}
     const wchar_t* GetTooltipInfo()override{
         thread_local std::wstring text;std::lock_guard<std::mutex> g(lock);text.clear();
         const auto now=_time64(nullptr);
@@ -350,15 +353,14 @@ public:
     }
     DisplayFrame Frame(int n,bool dark){
         std::lock_guard<std::mutex> g(lock);DisplayFrame frame;
-        const int kind=n%ItemsPerProvider,window=kind%2;
-        frame.agy=n>=ItemsPerProvider;frame.doubleLine=kind>=4;
+        const int kind=n%ItemsPerView,window=kind%2;
+        frame.agy=n>=ItemsPerView;frame.doubleLine=kind>=4;
         const auto& poll=frame.agy?agyPoll:codexPoll;
         frame.label=frame.doubleLine?WindowLabel(window):items[n].GetItemLableText();
-        const auto& w=SelectedWindow(poll,window);
+        const auto& w=SelectedWindow(poll,ViewForItem(n),window,frame.agyGroup);
         const auto now=_time64(nullptr);
         frame.lines[0]=ValueLocked(poll,w,window,kind==2 || kind==3,now);
         if(frame.doubleLine)frame.lines[1]=ValueLocked(poll,w,window,true,now);
-        if(frame.agy)frame.agyGroup=SelectAgyGroup(poll.result.agy,window);
         const bool fresh=Fresh(poll) && (!frame.agy || agyEnabled) && (w.reset<=0 || now<w.reset);
         frame.alert=QuotaAlert(w,fresh);
         frame.normalText=hasColor?textColor:dark?RGB(240,240,240):RGB(20,20,20);

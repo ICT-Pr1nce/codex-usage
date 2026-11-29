@@ -19,7 +19,7 @@ static void Render(ITMPlugin* p,const wchar_t* file){
     for(int n=0;n<4;++n){auto item=p->GetItem(n);auto value=std::wstring(item->GetItemLableText())+item->GetItemValueText();int x=n%2?300:18,y=12+(n/2)*32;TextOutW(dc,x,y,value.c_str(),static_cast<int>(value.size()));}
     p->GetItem(4)->DrawItem(dc,18,100,240,54,false);p->GetItem(5)->DrawItem(dc,300,100,240,54,false);
     // Ensure every block paints ink on both rows and stays inside its assigned rectangle.
-    for(int n:{4,5,10,11})for(int height:{18,28,40,60}){
+    for(int n:{4,5,10,11,16,17,22,23})for(int height:{18,28,40,60}){
         FillRect(dc,&all,static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
         p->GetItem(n)->DrawItem(dc,10,10,200,height,false);GdiFlush();auto pixels=static_cast<unsigned*>(bits);bool top=false,bottom=false;
         for(int yy=0;yy<h;++yy)for(int xx=0;xx<w;++xx)if((pixels[yy*w+xx]&0xffffff)!=0xffffff){assert(xx>=10 && xx<210 && yy>=10 && yy<10+height);if(yy<10+height/2)top=true;else bottom=true;}
@@ -92,6 +92,15 @@ static void AgyParsing(){
     assert(SelectAgyGroup(quotas,1)==AgyGroup::Gemini);
     quotas.claudeGpt.windows[0]={true,20,0};
     assert(SelectAgyGroup(quotas,0)==AgyGroup::ClaudeGpt);
+    quotas.claudeGpt.windows[0]={true,0,0};
+    quotas.claudeGpt.windows[1]={true,72,0};
+    quotas.gemini.windows[1]={true,31,0};
+    for(int kind=0;kind<6;++kind){
+        const int window=kind%2;
+        assert(GroupForView(ViewForItem(6+kind),quotas,window)==(window?AgyGroup::Gemini:AgyGroup::ClaudeGpt));
+        assert(GroupForView(ViewForItem(12+kind),quotas,window)==AgyGroup::Gemini);
+        assert(GroupForView(ViewForItem(18+kind),quotas,window)==AgyGroup::ClaudeGpt);
+    }
     quotas={};
     assert(!quotas.For(SelectAgyGroup(quotas,0)).windows[0].available);
 
@@ -237,21 +246,23 @@ int wmain(int argc,wchar_t** argv){
     if(argc>2 && std::wstring(argv[2])==L"--settings"){
         assert(argc==4);SetEnvironmentVariableW(L"APPDATA",argv[3]);SetEnvironmentVariableW(L"LOCALAPPDATA",argv[3]);
     }
-    auto dll=LoadLibraryW(argv[1]);if(!dll){std::cerr<<"LoadLibrary failed "<<GetLastError()<<std::endl;return 3;}auto entry=reinterpret_cast<ITMPlugin*(*)()>(GetProcAddress(dll,"TMPluginGetInstance"));assert(entry);auto p=entry();assert(p==entry() && !p->GetItem(-1) && !p->GetItem(12));
+    auto dll=LoadLibraryW(argv[1]);if(!dll){std::cerr<<"LoadLibrary failed "<<GetLastError()<<std::endl;return 3;}auto entry=reinterpret_cast<ITMPlugin*(*)()>(GetProcAddress(dll,"TMPluginGetInstance"));assert(entry);auto p=entry();assert(p==entry() && !p->GetItem(-1) && !p->GetItem(24));
     const wchar_t* names[]={L"5h额度",L"周额度",L"5h刷新时间",L"周额度刷新时间",L"5h两行块",L"周额度两行块"};
     const wchar_t* ids[]={L"quota_5h_remaining",L"quota_week_remaining",L"quota_5h_reset",L"quota_week_reset",L"quota_5h_block",L"quota_week_block"};
     const wchar_t* labels[]={L"5h: ",L"week: ",L"",L"",L"",L""};
     const wchar_t* samples[]={L"100%",L"100%",L"4h 59m",L"99d 23h",L"week: 100%",L"week: 100%"};
-    for(int n=0;n<12;++n){
-        auto item=p->GetItem(n);const int kind=n%6;const bool agy=n>=6;
-        assert(item && item->GetItemName()==std::wstring(agy?L"agy ":L"")+names[kind]);
-        assert(item->GetItemId()==std::wstring(agy?L"agy_":L"codex_")+ids[kind]);
+    const wchar_t* prefixes[]={L"",L"agy 使用较多 ",L"agy Gemini ",L"agy Claude/GPT "};
+    const wchar_t* idPrefixes[]={L"codex_",L"agy_",L"agy_gemini_",L"agy_claude_gpt_"};
+    for(int n=0;n<24;++n){
+        auto item=p->GetItem(n);const int kind=n%6;const int view=n/6;
+        assert(item && item->GetItemName()==std::wstring(prefixes[view])+names[kind]);
+        assert(item->GetItemId()==std::wstring(idPrefixes[view])+ids[kind]);
         assert(item->GetItemLableText()==std::wstring(labels[kind]));
         assert(item->GetItemValueSampleText()==std::wstring(samples[kind]));
         if(kind==2 || kind==3)assert(item->GetItemWidth()<p->GetItem(0)->GetItemWidth());
         assert(item->IsCustomDraw() && item->IsDoubleLineExclusive()==(kind>=4));
     }
-    assert(std::wstring(p->GetInfo(ITMPlugin::TMI_VERSION))==L"1.4.1");
+    assert(std::wstring(p->GetInfo(ITMPlugin::TMI_VERSION))==L"1.5.0");
     assert(std::wstring(p->GetCommandName(0))==L"立即刷新额度");
     if(argc>2 && std::wstring(argv[2])==L"--settings")Settings(p);
     else if(argc>2 && (std::wstring(argv[2])==L"--live" || std::wstring(argv[2])==L"--live-switch")){
@@ -269,7 +280,7 @@ int wmain(int argc,wchar_t** argv){
     }
     Render(p,argc>3 && std::wstring(argv[2])==L"--live"?argv[3]:nullptr);
     if(argc==2)TestPoll(p);
-    assert(FreeLibrary(dll));std::cout<<"PASS: 12 ABI items, names and IDs, version, load/unload, Codex mapping, countdown, block clipping at 18/28/40/60px\n";
+    assert(FreeLibrary(dll));std::cout<<"PASS: 24 ABI items, names and IDs, version, load/unload, Codex mapping, countdown, block clipping at 18/28/40/60px\n";
     if(argc==2){
         for(int i=0;i<200 && GetModuleHandleW(L"CodexQuota.dll");++i)Sleep(25);
         assert(!GetModuleHandleW(L"CodexQuota.dll"));

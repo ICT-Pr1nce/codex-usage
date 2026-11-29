@@ -186,12 +186,23 @@ inline void AppendQuotaTooltip(std::wstring& text,const wchar_t* provider,int in
     if(fresh && window.available && window.reset>0)
         text+=L" (resets in "+Countdown(window.reset,now,index==1)+L")";
 }
-constexpr int ItemsPerProvider=6;
-constexpr int ItemCount=2*ItemsPerProvider;
+constexpr int ItemsPerView=6;
+enum class QuotaView { Codex, AgyMostUsed, AgyGemini, AgyClaudeGpt };
+constexpr int ItemCount=4*ItemsPerView;
+inline QuotaView ViewForItem(int item) {
+    return static_cast<QuotaView>(item/ItemsPerView);
+}
+inline AgyGroup GroupForView(QuotaView view,const AgyQuotas& quotas,int window) {
+    if(view==QuotaView::AgyGemini)return AgyGroup::Gemini;
+    if(view==QuotaView::AgyClaudeGpt)return AgyGroup::ClaudeGpt;
+    return SelectAgyGroup(quotas,window);
+}
 inline const wchar_t* ItemName(int n) {
     static const wchar_t* names[ItemCount]={
         L"5h额度",L"周额度",L"5h刷新时间",L"周额度刷新时间",L"5h两行块",L"周额度两行块",
-        L"agy 5h额度",L"agy 周额度",L"agy 5h刷新时间",L"agy 周额度刷新时间",L"agy 5h两行块",L"agy 周额度两行块"
+        L"agy 使用较多 5h额度",L"agy 使用较多 周额度",L"agy 使用较多 5h刷新时间",L"agy 使用较多 周额度刷新时间",L"agy 使用较多 5h两行块",L"agy 使用较多 周额度两行块",
+        L"agy Gemini 5h额度",L"agy Gemini 周额度",L"agy Gemini 5h刷新时间",L"agy Gemini 周额度刷新时间",L"agy Gemini 5h两行块",L"agy Gemini 周额度两行块",
+        L"agy Claude/GPT 5h额度",L"agy Claude/GPT 周额度",L"agy Claude/GPT 5h刷新时间",L"agy Claude/GPT 周额度刷新时间",L"agy Claude/GPT 5h两行块",L"agy Claude/GPT 周额度两行块"
     };
     return n>=0 && n<ItemCount?names[n]:L"";
 }
@@ -200,7 +211,11 @@ inline const wchar_t* ItemId(int n) {
         L"codex_quota_5h_remaining",L"codex_quota_week_remaining",L"codex_quota_5h_reset",
         L"codex_quota_week_reset",L"codex_quota_5h_block",L"codex_quota_week_block",
         L"agy_quota_5h_remaining",L"agy_quota_week_remaining",L"agy_quota_5h_reset",
-        L"agy_quota_week_reset",L"agy_quota_5h_block",L"agy_quota_week_block"
+        L"agy_quota_week_reset",L"agy_quota_5h_block",L"agy_quota_week_block",
+        L"agy_gemini_quota_5h_remaining",L"agy_gemini_quota_week_remaining",L"agy_gemini_quota_5h_reset",
+        L"agy_gemini_quota_week_reset",L"agy_gemini_quota_5h_block",L"agy_gemini_quota_week_block",
+        L"agy_claude_gpt_quota_5h_remaining",L"agy_claude_gpt_quota_week_remaining",L"agy_claude_gpt_quota_5h_reset",
+        L"agy_claude_gpt_quota_week_reset",L"agy_claude_gpt_quota_5h_block",L"agy_claude_gpt_quota_week_block"
     };
     return n>=0 && n<ItemCount?ids[n]:L"";
 }
