@@ -149,12 +149,17 @@ static void AgyProxyRules(){
     auto checkBlock=[](const std::vector<wchar_t>& block,const auto& expected){
         assert(block.size()==std::size(expected) && std::equal(block.begin(),block.end(),expected));
     };
-    checkBlock(agy::CliEnvironment(parent,L"proxy.example:8080",L"oauth2.googleapis.com"),
-        L"=C:=C:\\temp\0HTTPS_PROXY=http://proxy.example:8080\0NO_PROXY=oauth2.googleapis.com\0Path=a=b\0");
-    checkBlock(agy::CliEnvironment(parent,L"https://secure.example",L""),
-        L"=C:=C:\\temp\0HTTPS_PROXY=https://secure.example\0Path=a=b\0");
-    checkBlock(agy::CliEnvironment(parent,L"",L""),L"=C:=C:\\temp\0Path=a=b\0");
-    checkBlock(agy::CliEnvironment(L"",L"",L""),L"\0");
+    agy::Proxy system{"system",L"proxy.example:8080",L"oauth2.googleapis.com"};
+    checkBlock(agy::CliEnvironment(parent,&system),
+        L"=C:=C:\\temp\0AGY_CLI_DISABLE_AUTO_UPDATE=true\0HTTPS_PROXY=http://proxy.example:8080\0NO_PROXY=oauth2.googleapis.com\0Path=a=b\0");
+    system={"system",L"https://secure.example",L""};
+    checkBlock(agy::CliEnvironment(parent,&system),
+        L"=C:=C:\\temp\0AGY_CLI_DISABLE_AUTO_UPDATE=true\0HTTPS_PROXY=https://secure.example\0Path=a=b\0");
+    system={};
+    checkBlock(agy::CliEnvironment(parent,&system),L"=C:=C:\\temp\0AGY_CLI_DISABLE_AUTO_UPDATE=true\0Path=a=b\0");
+    checkBlock(agy::CliEnvironment(L"agy_cli_disable_auto_update=false\0https_proxy=old\0",nullptr),
+        L"AGY_CLI_DISABLE_AUTO_UPDATE=true\0https_proxy=old\0");
+    checkBlock(agy::CliEnvironment(L"",nullptr),L"AGY_CLI_DISABLE_AUTO_UPDATE=true\0");
     std::cout<<"PASS: agy manual proxy address, HTTPS-specific entry and bypass rules\n";
 }
 
@@ -272,7 +277,7 @@ int wmain(int argc,wchar_t** argv){
         if(kind==2 || kind==3)assert(item->GetItemWidth()<p->GetItem(0)->GetItemWidth());
         assert(item->IsCustomDraw() && item->IsDoubleLineExclusive()==(kind>=4));
     }
-    assert(std::wstring(p->GetInfo(ITMPlugin::TMI_VERSION))==L"1.5.3");
+    assert(std::wstring(p->GetInfo(ITMPlugin::TMI_VERSION))==L"1.5.4");
     assert(std::wstring(p->GetCommandName(0))==L"立即刷新额度");
     if(argc>2 && std::wstring(argv[2])==L"--settings")Settings(p);
     else if(argc>2 && (std::wstring(argv[2])==L"--live" || std::wstring(argv[2])==L"--live-switch")){

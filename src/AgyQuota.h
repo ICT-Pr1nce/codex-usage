@@ -219,6 +219,8 @@ inline bool IsArm64() {
     return IsWow64Process2(GetCurrentProcess(),&process,&native) && native==IMAGE_FILE_MACHINE_ARM64;
 }
 
+inline std::vector<wchar_t> BackgroundCliEnvironment(const Proxy* proxy=nullptr);
+
 inline std::wstring InstalledVersion(HANDLE cancel) {
     constexpr auto fallback=L"1.5.20";
     wchar_t local[32768];
@@ -257,8 +259,9 @@ inline std::wstring InstalledVersion(HANDLE cancel) {
     startup.lpAttributeList=attributes;
     PROCESS_INFORMATION child{};
     auto command=L"\""+exe.wstring()+L"\" --version";
-    if(Cancelled(cancel) || !CreateProcessW(exe.c_str(),command.data(),nullptr,nullptr,TRUE,
-        CREATE_NO_WINDOW|EXTENDED_STARTUPINFO_PRESENT,nullptr,nullptr,&startup.StartupInfo,&child))return fallback;
+    auto environment=BackgroundCliEnvironment();
+    if(environment.empty() || Cancelled(cancel) || !CreateProcessW(exe.c_str(),command.data(),nullptr,nullptr,TRUE,
+        CREATE_NO_WINDOW|CREATE_UNICODE_ENVIRONMENT|EXTENDED_STARTUPINFO_PRESENT,environment.data(),nullptr,&startup.StartupInfo,&child))return fallback;
     process.value=child.hProcess;
     thread.value=child.hThread;
     const HANDLE events[]={cancel,process.value};
@@ -374,32 +377,39 @@ inline QueryResult Failure(ULONGLONG started,const char* reason,const HttpResult
 
 // CreateProcess needs a sorted, double-NUL-terminated Unicode environment.
 // Copy from a snapshot so simultaneous Codex queries keep the host environment.
-inline std::vector<wchar_t> CliEnvironment(const wchar_t* inherited,std::wstring address,std::wstring bypass){
-    std::vector<std::wstring> entries;
+inline std::vector<wchar_t> CliEnvironment(const wchar_t* inherited,const Proxy* proxy){
+    std::vector<std::wstring> entries{L"AGY_CLI_DISABLE_AUTO_UPDATE=true"};
     for(auto p=inherited;*p;p+=wcslen(p)+1){
         std::wstring_view entry(p);
         auto name=entry.substr(0,entry.find(L'='));
-        if(!EqualProxyName(name,L"HTTPS_PROXY") && !EqualProxyName(name,L"HTTP_PROXY") &&
-           !EqualProxyName(name,L"ALL_PROXY") && !EqualProxyName(name,L"NO_PROXY"))
-            entries.emplace_back(entry);
+        if(EqualProxyName(name,L"AGY_CLI_DISABLE_AUTO_UPDATE"))continue;
+        if(proxy && (EqualProxyName(name,L"HTTPS_PROXY") || EqualProxyName(name,L"HTTP_PROXY") ||
+                     EqualProxyName(name,L"ALL_PROXY") || EqualProxyName(name,L"NO_PROXY")))continue;
+        entries.emplace_back(entry);
     }
-    if(!address.empty()){
+    if(proxy && !proxy->address.empty()){
+        auto address=proxy->address;
         if(address.find(L"://")==address.npos)address.insert(0,L"http://");
         entries.push_back(L"HTTPS_PROXY="+address);
     }
-    if(!bypass.empty())entries.push_back(L"NO_PROXY="+bypass);
+    if(proxy && !proxy->bypass.empty())entries.push_back(L"NO_PROXY="+proxy->bypass);
     std::sort(entries.begin(),entries.end(),[](const auto& a,const auto& b){
         const auto nameLength=[](const std::wstring& entry){return static_cast<int>(entry.find(L'=',1));};
         return CompareStringOrdinal(a.data(),nameLength(a),b.data(),nameLength(b),TRUE)==CSTR_LESS_THAN;
     });
     std::vector<wchar_t> block;
     for(const auto& entry:entries)block.insert(block.end(),entry.c_str(),entry.c_str()+entry.size()+1);
-    if(block.empty())block.push_back(0);
     block.push_back(0);
     return block;
 }
 
-inline bool CliProxyEnvironment(HANDLE cancel,std::vector<wchar_t>& block){
+inline std::vector<wchar_t> BackgroundCliEnvironment(const Proxy* proxy){
+    const std::unique_ptr<wchar_t,decltype(&FreeEnvironmentStringsW)> inherited(GetEnvironmentStringsW(),FreeEnvironmentStringsW);
+    if(!inherited)return {};
+    return CliEnvironment(inherited.get(),proxy);
+}
+
+inline bool ResolveCliProxy(HANDLE cancel,std::optional<Proxy>& selected){
     SystemProxy proxy;
     const auto& config=proxy.config;
     if(!config.fAutoDetect && !config.lpszAutoConfigUrl && !config.lpszProxy)return true;
@@ -422,10 +432,7 @@ inline bool CliProxyEnvironment(HANDLE cancel,std::vector<wchar_t>& block){
             bypass+=hosts[i];
         }else if(address.empty())address=std::move(route.address);
     }
-    if(!systemRoute)return true;
-    const std::unique_ptr<wchar_t,decltype(&FreeEnvironmentStringsW)> inherited(GetEnvironmentStringsW(),FreeEnvironmentStringsW);
-    if(!inherited)return false;
-    block=CliEnvironment(inherited.get(),std::move(address),std::move(bypass));
+    if(systemRoute)selected=Proxy{"system",std::move(address),std::move(bypass)};
     return true;
 }
 
@@ -441,11 +448,13 @@ inline bool SyncCliLogin(HANDLE cancel) {
     STARTUPINFOW startup{};
     startup.cb=sizeof(startup);
     PROCESS_INFORMATION child{};
-    std::vector<wchar_t> environment;
-    if(!CliProxyEnvironment(cancel,environment) || Cancelled(cancel))return false;
-    Diagnostic("agy_cli_refresh",{{"proxy_environment",environment.empty()?"inherited":"system"}});
+    std::optional<Proxy> proxy;
+    if(!ResolveCliProxy(cancel,proxy) || Cancelled(cancel))return false;
+    auto environment=BackgroundCliEnvironment(proxy?&*proxy:nullptr);
+    if(environment.empty())return false;
+    Diagnostic("agy_cli_refresh",{{"proxy_environment",proxy?"system":"inherited"}});
     if(!CreateProcessW(exe.c_str(),command.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW|CREATE_UNICODE_ENVIRONMENT,
-        environment.empty()?nullptr:environment.data(),nullptr,&startup,&child))return false;
+        environment.data(),nullptr,&startup,&child))return false;
     CloseHandle(child.hThread);
     const HANDLE events[]={cancel,child.hProcess};
     const DWORD wait=WaitForMultipleObjects(2,events,FALSE,20000);
