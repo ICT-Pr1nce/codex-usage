@@ -1,4 +1,4 @@
-# Codex Quota 1.6.2
+# Codex Quota 1.7.0
 
 TrafficMonitor 原生插件，显示已登录的 Codex 和 Antigravity (agy) 账号的真实额度。Codex 额度仍通过本地 app-server 读取。
 
@@ -25,26 +25,24 @@ Codex 查询间隔可选 5–1800 秒或 1–30 分钟，默认 60 秒。agy 通
 
 ## Antigravity (agy)
 
-1. 在插件选项勾选「启用 agy 网页主动同步（Firefox）」。在插件菜单点「打开 agy 网页同步（Firefox）」。它会使用 Firefox 的日常配置新建一个独立窗口。
-2. 首次在同步页点「安装同步脚本」，在 Tampermonkey 中确认，然后返回同步页刷新。需要登录时用「打开官网或登录」选择 Google 账号。已有的第一个 Google 会话（官网路径 `/u/0/remote`）可以直接使用。
-3. 保留独立窗口，让同步页保持为该窗口当前选中的标签页。每到查询时间，当前页进入官网的模型选择菜单和 View Usage，读取 Gemini 与 Claude/GPT 各自的 5h 和周额度，再自动返回同步页。可以继续使用其他窗口。当 Firefox 将同步页标记为隐藏（例如切换标签或最小化窗口）时，新查询等待页面恢复可见。普通官网标签页可关闭。浏览器退出或同步页关闭后，可用插件菜单重新打开。
-4. `TAB` 表示等待同步页连接。`LOGIN` 表示需要登录。`PAGE` 表示未读到完整面板。`CHECK` 表示后台页未及时返回。登录或修复页面问题后，可在同步页点「立即重试」。
+1. 在插件选项勾选「启用 agy 网页主动同步（Firefox）」，然后从插件菜单点「登录 agy 后台 Firefox」。
+2. 首次设置会打开一个专用 Firefox 窗口。可以先在其中的 Firefox 同步设置登录自己的 Mozilla 账户；已启用密码同步的用户可用 Firefox 自动填写 Google 登录。登录 Antigravity，看到官网主页后，关闭专用窗口。
+3. 此后 TrafficMonitor 按 `AgyRefreshSeconds` 定时启动无界面 Firefox，在官网的模型菜单展开 View Usage，读取 Gemini、Claude/GPT 各自的 5h 和周额度。每轮读取完成后，辅助程序和专用浏览器进程退出。可以完全关闭日常 Firefox。默认间隔为 300 秒，范围为 120–1800 秒。「立即刷新额度」可手动触发。
+4. 登录失效时显示 `LOGIN`，从同一个插件菜单重新登录即可。`PAGE` 表示额度面板未返回完整数据，`CHECK` 表示浏览器或网络未及时完成查询，`FIREFOX` 表示未找到 Firefox。停用 agy 会取消正在运行的后台查询。重启 TrafficMonitor 后更新显示列表。
 
-agy 同步默认关闭，默认间隔 5 分钟。设置在 `AgyEnabled` 和 `AgyRefreshSeconds` 中。开关立即控制查询，重启 TrafficMonitor 后更新显示列表。开启后可选 18 个 agy 项，关闭后仅列出 6 个 Codex 项。
-
-Google 登录和联网由 Firefox 与官网处理。同步脚本只在同步任务打开的官网页操作模型菜单。同步服务绑定本机 `127.0.0.1:39267`，读取结果保存到 `%LOCALAPPDATA%/TrafficMonitor/AgyWeb/usage.json`。其中的百分比来自页面，倒计时按官网显示精度换算，页面省略重置时间时显示 N/A。同步服务在停用 agy 或 TrafficMonitor 退出时结束。
+专用配置位于 `%LOCALAPPDATA%/TrafficMonitor/AgyWeb/FirefoxProfile`，Google 会话由 Firefox 保存。插件通过 Firefox 的本机 WebDriver BiDi 操作官网界面，快照写入同目录上一级的 `usage.json`。登录窗口使用 Firefox 自己的交互式登录。新版运行只需 DLL、同包的 AgyWebSync.exe 和已安装的 Firefox。1.6.2 的同步页可关闭，旧 Tampermonkey 脚本可停用。
 
 ## 诊断日志
 
 插件菜单可打开 `%LOCALAPPDATA%/TrafficMonitor/CodexQuota.log`。
-日志记录 Codex 查询阶段、耗时和错误类别。agy 网页同步状态可在同步页和本地 usage.json 查看。
+日志记录 Codex 查询阶段、耗时和错误类别。agy 后台查询记录结果码。最近一轮的额度或错误状态可在本地 usage.json 查看。
 超过约 1 MiB 轮换为 `.log.1`，最多保留当前文件和一份备份。
 
 ## 构建
 
 运行 `build.cmd`。需要 MSVC x86/x64 C++ Build Tools 和 Windows SDK；可用 VSROOT 指定安装位置，默认通过 vswhere 检测；本项目也会优先使用 `.tools/msvc/setup_x86.bat` 和 `setup_x64.bat`，或使用 PORTABLE_MSVC 指定的便携工具链。
 脚本构建两种架构并运行额度解析、插件加载和卸载、显示项接口、倒计时、阈值和 GDI 像素测试。自动测试使用模拟 Codex app-server，不访问网络或 Windows 凭据。
-原生源码在 src，Firefox 同步源码在 websync。运行 python websync/test_firefox.py 可测试本地模拟页面与同步服务的完整数据传递。历史版本文件夹和 zip 保留为旧交付存档，不进入 Git。
+原生源码在 src，Firefox 同步源码在 websync。运行 python websync/test_firefox.py 可验证无界面 Firefox 的连续启动、网页会话复用、面板读取和登录失效。历史版本文件夹和 zip 保留为旧交付存档，不进入 Git。
 Git 的 v1.0.0–v1.2.1 标签对应按已有源码快照恢复的四批提交；提交时间为本次归档时间。
 
 ## 许可

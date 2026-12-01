@@ -28,7 +28,7 @@ call "%VSROOT%\VC\Auxiliary\Build\vcvarsall.bat" %1
 )
 if not "%errorlevel%"=="0" exit /b 1
 if not exist "bin\%1" mkdir "bin\%1"
-"%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe" /nologo /target:winexe /optimize+ /platform:anycpu /r:System.Web.Extensions.dll /resource:websync\quota.user.js,quota.user.js /resource:websync\control.html,control.html /out:bin\%1\AgyWebSync.exe websync\FirefoxSync.cs
+"%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe" /nologo /target:winexe /optimize+ /platform:anycpu /r:System.Web.Extensions.dll /resource:websync\panel.js,panel.js /out:bin\%1\AgyWebSync.exe websync\FirefoxSync.cs
 if not "%errorlevel%"=="0" exit /b 1
 pushd "bin\%1"
 cl /nologo /std:c++17 /EHsc /O2 /MT /utf-8 /W3 /LD ..\..\src\CodexQuota.cpp /Fe:CodexQuota.dll /link /DEF:..\..\src\CodexQuota.def user32.lib gdi32.lib shell32.lib

@@ -226,7 +226,7 @@ int wmain(int argc,wchar_t** argv){
     int registeredCount=p->GetItem(6)?ItemCount:ItemsPerView;
     if(argc==2)assert(registeredCount==ItemsPerView);
     CheckRegisteredItems(p,registeredCount);
-    assert(std::wstring(p->GetInfo(ITMPlugin::TMI_VERSION))==L"1.6.2");
+    assert(std::wstring(p->GetInfo(ITMPlugin::TMI_VERSION))==L"1.7.0");
     assert(std::wstring(p->GetCommandName(0))==L"立即刷新额度");
     if(argc>2 && std::wstring(argv[2])==L"--settings")Settings(p);
     else if(argc>2 && (std::wstring(argv[2])==L"--live" || std::wstring(argv[2])==L"--live-switch")){
