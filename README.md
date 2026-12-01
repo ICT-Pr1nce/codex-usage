@@ -1,10 +1,10 @@
-# Codex Quota 1.5.3
+# Codex Quota 1.8.0
 
 TrafficMonitor 原生插件，显示已登录的 Codex 和 Antigravity (agy) 账号的真实额度。Codex 额度仍通过本地 app-server 读取。
 
 ## 安装
 
-退出 TrafficMonitor，将对应架构的 `bin/x86/CodexQuota.dll` 或 `bin/x64/CodexQuota.dll` 复制到 TrafficMonitor 的 plugins 文件夹，再启动。
+退出 TrafficMonitor，将对应架构的 `bin/x86/CodexQuota.dll` 或 `bin/x64/CodexQuota.dll` 复制到 TrafficMonitor 的 plugins 文件夹。启动 TrafficMonitor。旧版的 AgyWebSync.exe 可从 plugins 目录移除。
 本机 TrafficMonitor 1.86 是 32 位，使用 x86 DLL。插件运行不需要 Visual Studio 或额外 C++ 运行库。
 Codex 查询需要可运行且已使用 ChatGPT 账号登录的原生 codex.exe。插件可以自动检测，也可以在选项中指定路径。
 
@@ -20,30 +20,32 @@ Gemini 和 Claude/GPT 的 `5h` 和 `week` 都为蓝色，冒号、数字和倒�
 实际使用量超过 80% 为黄底，超过 90% 为红底，两种告警的数字与百分号均为白色。两组的窗口名在黄底使用深蓝，在红底使用浅蓝。Codex 正常数值使用主题色。
 
 阈值使用未取整的数值，因此实际 90.1% 会显示整数 90% 并呈红底。失效、缺失或已到重置时刻的数据不触发告警。
-Codex 查询间隔可选 5–1800 秒或 1–30 分钟，默认 60 秒。agy 通过 `AgyRefreshSeconds` 单独设置，默认 300 秒，范围为 120–1800 秒。插件菜单的“立即刷新额度”会触发两者刷新。
+Codex 与 agy 均可在插件设置中独立填写 5–1800 秒或 1–30 分钟。Codex 默认 60 秒，agy 默认 300 秒。插件菜单的“立即刷新额度”会触发两者刷新。
 设置保存于 `%APPDATA%/TrafficMonitor/CodexQuota.ini`。显示模式对两个来源生效。
 
 ## Antigravity (agy)
 
-在 agy 中完成登录后，插件会在每次查询时从当前用户的 Windows 凭据管理器读取 `gemini:antigravity`。访问令牌过期时，插件调用已安装的 agy models，再读取当前会话。刷新登录时会读取 Windows 系统代理，为 agy 子进程设置 HTTPS_PROXY，并对需要直连的登录或模型主机设置 NO_PROXY。没有系统代理规则时继承启动环境。如果 PAC 为两个主机指定不同的代理地址，CLI 的单个 HTTPS_PROXY 优先采用登录主机的代理。未找到登录时显示 `N/A`。
+1. 安装官方 Antigravity CLI，在终端运行 `agy` 完成登录。本版实测 CLI 1.5.21。插件优先查找 `%LOCALAPPDATA%/agy/bin/agy.exe`，其次在 PATH 中查找。
+2. 在插件设置中勾选「启用 agy CLI 额度查询」，重启 TrafficMonitor 后选择需要的显示项。
+3. 每轮在后台运行一次 `agy -p /usage --output-format json`。插件从内置 usage 命令的结构化结果读取两组额度的剩余比例和 UTC 重置时刻。百分比按 CLI 的整数精度显示。缺少窗口显示 `N/A`，没有重置时刻显示 `—`。
+4. 可单独设置 agy 查询间隔，或启用 ±10% 随机波动。手动刷新立即触发空闲查询，停用 agy 会取消正在运行的查询。
 
-agy 配额请求使用 `daily-cloudcode-pa.googleapis.com`。插件加载后首次查询时通过 `loadCodeAssist` 获取项目 ID，缺省为 `aicode-consumers`。使用 agy CLI 格式的 User-Agent 查询分组和模型配额。Gemini 周额度取自普通 Gemini 周窗口，独立的 Argon 周窗口单独过滤。“使用较多”项分别比较两个分组的 5h 和周额度，显示相应窗口剩余量更低的分组。剩余量相同时优先显示 Gemini。Gemini 周额度在服务器未返回该窗口时显示 `N/A`。
+登录和令牌刷新由官方 CLI 管理。插件支持 Windows 系统代理，仅读取 CLI 的标准输出到内存。旧版专用 Firefox 窗口可以关闭。升级时不会迁移浏览器会话，已有 CLI 登录即可使用。
 
-插件首次查询时通过 `agy --version` 获取已安装版本并缓存 User-Agent，读取失败时使用 1.5.30。agy HTTPS 请求使用 WinHTTP，按目标 URL 查询当前用户的系统代理设置。优先尝试自动配置脚本或自动检测，失败时使用系统手动代理及其绕过规则。未设置系统代理时按顺序尝试 `HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY`，均未设置时直连。额度查询由插件发起。
-
-“启用 Antigravity (agy) 额度查询”默认勾选，对应 `AgyEnabled=1`。取消勾选会停止 agy 查询。
+若显示 `CLI`，请确认已安装 agy。若显示 `ERR`、`TIME` 或 `DATA`，可在终端运行上述命令检查登录、连接或 CLI 版本。`DATA` 表示没有收到可用的结构化额度结果。
 
 ## 诊断日志
 
 插件菜单可打开 `%LOCALAPPDATA%/TrafficMonitor/CodexQuota.log`。
-日志记录查询阶段、耗时和错误类别。agy 日志另含 HTTP 状态和代理来源类别。日志不记录令牌、账号标识、原始响应或代理地址。
+日志记录 Codex 查询阶段、耗时和错误类别。agy 查询只记录状态类别和耗时。插件不会把 CLI 的原始输出、账号标识、代理地址或凭据写入日志。
 超过约 1 MiB 轮换为 `.log.1`，最多保留当前文件和一份备份。
 
 ## 构建
 
 运行 `build.cmd`。需要 MSVC x86/x64 C++ Build Tools 和 Windows SDK；可用 VSROOT 指定安装位置，默认通过 vswhere 检测；本项目也会优先使用 `.tools/msvc/setup_x86.bat` 和 `setup_x64.bat`，或使用 PORTABLE_MSVC 指定的便携工具链。
-脚本构建两种架构并运行额度解析、插件加载和卸载、十二项接口、倒计时、阈值和 GDI 像素测试。自动测试使用模拟 Codex app-server，不访问网络或 Windows 凭据。
-源码位于项目根目录 src；历史版本文件夹和 zip 保留为旧交付存档，不进入 Git。
+脚本构建两种架构并运行额度解析、插件加载和卸载、显示项接口、倒计时、阈值和 GDI 像素测试。自动测试用本地程序模拟两种 CLI，覆盖两组额度、缺失窗口、满额重置占位和日志脱敏。
+原生源码在 src。发行包包含源码、两种架构的 DLL 和 SHA-256 校验文件。
+
 Git 的 v1.0.0–v1.2.1 标签对应按已有源码快照恢复的四批提交；提交时间为本次归档时间。
 
 ## 许可

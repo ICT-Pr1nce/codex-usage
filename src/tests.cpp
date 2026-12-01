@@ -6,10 +6,12 @@
 #include <fstream>
 #include <thread>
 #include "Quota.h"
+#include "PollInterval.h"
+#include "AgyUsage.h"
 #include "Rendering.h"
 #include "Diagnostics.h"
 #include "PluginInterface.h"
-#include "AgyQuota.h"
+
 static void Print(const std::wstring& s){int n=WideCharToMultiByte(CP_UTF8,0,s.c_str(),-1,nullptr,0,nullptr,nullptr);std::string b(n,0);WideCharToMultiByte(CP_UTF8,0,s.c_str(),-1,b.data(),n,nullptr,nullptr);std::cout<<b.c_str()<<std::endl;}
 static void Render(ITMPlugin* p,const wchar_t* file){
     const int w=600,h=210;BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=w;info.bmiHeader.biHeight=-h;info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;info.bmiHeader.biCompression=BI_RGB;
@@ -20,6 +22,7 @@ static void Render(ITMPlugin* p,const wchar_t* file){
     p->GetItem(4)->DrawItem(dc,18,100,240,54,false);p->GetItem(5)->DrawItem(dc,300,100,240,54,false);
     // Ensure every block paints ink on both rows and stays inside its assigned rectangle.
     for(int n:{4,5,10,11,16,17,22,23})for(int height:{18,28,40,60}){
+        if(!p->GetItem(n))continue;
         FillRect(dc,&all,static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
         p->GetItem(n)->DrawItem(dc,10,10,200,height,true);GdiFlush();auto pixels=static_cast<unsigned*>(bits);bool top=false,bottom=false;
         for(int yy=0;yy<h;++yy)for(int xx=0;xx<w;++xx)if((pixels[yy*w+xx]&0xffffff)!=0){assert(xx>=10 && xx<210 && yy>=10 && yy<10+height);if(yy<10+height/2)top=true;else bottom=true;}
@@ -33,65 +36,66 @@ static void Render(ITMPlugin* p,const wchar_t* file){
 }
 static HWND OwnWindow(const wchar_t* title){struct S{const wchar_t* t;HWND h;}s{title,nullptr};EnumWindows([](HWND h,LPARAM data)->BOOL{auto& s=*reinterpret_cast<S*>(data);DWORD pid=0;GetWindowThreadProcessId(h,&pid);wchar_t b[128]{};GetWindowTextW(h,b,128);if(pid==GetCurrentProcessId() && std::wstring(b)==s.t){s.h=h;return FALSE;}return TRUE;},reinterpret_cast<LPARAM>(&s));return s.h;}
 static void Settings(ITMPlugin* p){
+    auto registeredAgy=p->GetItem(6);
     for(int test=0;test<4;++test){
         std::thread driver([&]{HWND dialog=nullptr;for(int i=0;i<200 && !dialog;++i){dialog=OwnWindow(L"Codex Quota 设置");Sleep(25);}if(!dialog)ExitProcess(20);ShowWindow(dialog,SW_HIDE);
-            RECT area{};GetClientRect(dialog,&area);for(int id:{100,101,102,104,105,IDOK,IDCANCEL}){auto child=GetDlgItem(dialog,id);RECT r{};GetWindowRect(child,&r);MapWindowPoints(nullptr,dialog,reinterpret_cast<POINT*>(&r),2);assert(child && r.right<=area.right && r.bottom<=area.bottom);}
+            RECT area{};GetClientRect(dialog,&area);for(int id:{100,101,102,104,105,106,107,108,IDOK,IDCANCEL}){auto child=GetDlgItem(dialog,id);RECT r{};GetWindowRect(child,&r);MapWindowPoints(nullptr,dialog,reinterpret_cast<POINT*>(&r),2);assert(child && r.right<=area.right && r.bottom<=area.bottom);}
             bool mins=test%2;SendDlgItemMessageW(dialog,104,CB_SETCURSEL,mins?1:0,0);SendDlgItemMessageW(dialog,101,CB_SETCURSEL,mins?1:0,0);
-            if(test==0)assert(IsDlgButtonChecked(dialog,105)==BST_CHECKED);
+            if(test==0)assert((IsDlgButtonChecked(dialog,105)==BST_CHECKED)==(registeredAgy!=nullptr));
             CheckDlgButton(dialog,105,mins?BST_CHECKED:BST_UNCHECKED);
-            if(test>=2){SetDlgItemTextW(dialog,100,mins?L"31":L"4");PostMessageW(dialog,WM_COMMAND,IDOK,0);HWND warning=nullptr;for(int i=0;i<200 && !warning;++i){warning=OwnWindow(L"查询间隔");Sleep(25);}if(!warning)ExitProcess(21);PostMessageW(warning,WM_CLOSE,0,0);for(int i=0;i<200 && IsWindow(warning);++i)Sleep(25);if(IsWindow(warning))ExitProcess(22);}
+            if(test){
+                assert(GetDlgItemInt(dialog,106,nullptr,FALSE)==(mins?9u:17u));
+                assert(SendDlgItemMessageW(dialog,107,CB_GETCURSEL,0,0)==(mins?1:0));
+                assert(IsDlgButtonChecked(dialog,108)==(mins?BST_CHECKED:BST_UNCHECKED));
+            }
+            SendDlgItemMessageW(dialog,107,CB_SETCURSEL,mins?0:1,0);
+            SetDlgItemInt(dialog,106,mins?17:9,FALSE);
+            CheckDlgButton(dialog,108,mins?BST_UNCHECKED:BST_CHECKED);
+            SetDlgItemInt(dialog,100,mins?30:5,FALSE);
+            if(test>=2){SetDlgItemTextW(dialog,100,mins?L"31":L"4");}else{SetDlgItemTextW(dialog,106,mins?L"4":L"31");}
+            {PostMessageW(dialog,WM_COMMAND,IDOK,0);HWND warning=nullptr;for(int i=0;i<200 && !warning;++i){warning=OwnWindow(L"查询间隔");Sleep(25);}if(!warning)ExitProcess(21);PostMessageW(warning,WM_CLOSE,0,0);for(int i=0;i<200 && IsWindow(warning);++i)Sleep(25);if(IsWindow(warning))ExitProcess(22);}
+            SetDlgItemInt(dialog,106,mins?17:9,FALSE);
             SetDlgItemTextW(dialog,100,mins?L"30":L"5");PostMessageW(dialog,WM_COMMAND,IDOK,0);
         });
         auto result=p->ShowOptionsDialog(nullptr);driver.join();assert(result==ITMPlugin::OR_OPTION_CHANGED);
         wchar_t env[32768]{};GetEnvironmentVariableW(L"APPDATA",env,32768);auto ini=std::wstring(env)+L"/TrafficMonitor/CodexQuota.ini";assert(GetPrivateProfileIntW(L"CodexQuota",L"RefreshSeconds",0,ini.c_str())==(test%2?1800u:5u));assert(GetPrivateProfileIntW(L"CodexQuota",L"ShowUsed",99,ini.c_str())==(test%2?1u:0u));
         assert(GetPrivateProfileIntW(L"CodexQuota",L"AgyEnabled",99,ini.c_str())==(test%2?1u:0u));
+        assert(GetPrivateProfileIntW(L"CodexQuota",L"AgyRefreshSeconds",0,ini.c_str())==(test%2?17u:540u));
+        assert(GetPrivateProfileIntW(L"CodexQuota",L"AgyJitter",99,ini.c_str())==(test%2?0u:1u));
         std::wstring tooltip=p->GetTooltipInfo();
         assert(std::count(tooltip.begin(),tooltip.end(),L'\n')==(test%2?5:1));
         if(test%2)assert(tooltip.substr(tooltip.find(L"\nagy Gemini 5h:"))==
             L"\nagy Gemini 5h: ...\nagy Gemini week: ...\nagy Claude/GPT 5h: ...\nagy Claude/GPT week: ...");
-        if(test%2==0)assert(std::wstring(p->GetItem(6)->GetItemValueText())==L"N/A");
+        assert(p->GetItem(6)==registeredAgy);
+        if(test%2==0 && registeredAgy)assert(std::wstring(registeredAgy->GetItemValueText())==L"N/A");
     }
     std::cout<<"PASS settings: seconds/minutes, range, layout, agy checkbox and persistence\n";
 }
 
+static Json AgyFixture(){
+    auto bucket=[](const char* id,const char* window,double remaining,const char* reset){
+        return Json{{"id",id},{"window",window},{"remaining_fraction",remaining},{"reset_time",reset}};
+    };
+    Json gemini={{"buckets",{bucket("gemini-weekly","weekly",0.719,"2099-01-01T00:00:00.123Z"),
+                             bucket("gemini-5h","5h",0.5,"2099-01-01T00:00:00Z")}}};
+    Json claude={{"buckets",{bucket("3p-5h","5h",1,"1970-01-01T00:00:00Z"),
+                             bucket("3p-weekly","weekly",0.04,"2099-01-01T00:00:00Z")}}};
+    return Json{{"status","SUCCESS"},{"command",{{"name","usage"},{"data",{{"groups",{claude,gemini}}}}}}};
+}
+
 static void AgyParsing(){
-    assert(ParseRfc3339("1970-01-01T00:00:00Z")==0);
-    assert(ParseRfc3339("1970-01-01T08:00:00.5219451+08:00")==0);
-    assert(ParseRfc3339("1969-12-31T20:30:00.5-03:30")==0);
-    assert(ParseRfc3339("2000-02-29T00:00:00Z")==951782400);
-    assert(!ParseRfc3339("2100-02-29T00:00:00Z"));
-    assert(!ParseRfc3339("2026-11-29T12:02:12.+08:00"));
-    assert(!ParseRfc3339("2026-11-29T12:02:12.5"));
-    assert(!ParseRfc3339("2026-11-29T12:02:12+08:60"));
-    assert(!ParseRfc3339("2026-11-29T12:02:12Zextra"));
-
-    const auto summary=Json::parse(R"({"groups":[{"displayName":"Claude and GPT models","buckets":[
-        {"bucketId":"3p-weekly","window":"weekly","resetTime":"2026-12-05T17:35:38Z","remainingFraction":0.9440057},
-        {"bucketId":"3p-5h","window":"5h","remainingFraction":1}]}]})");
-    auto quotas=ParseAgySummary(summary);
-    const auto& claude=quotas.claudeGpt.windows;
-    const auto& gemini=quotas.gemini.windows;
-    assert(claude[0].available && claude[0].remaining==100 && !claude[0].reset);
-    assert(claude[1].available && std::abs(claude[1].remaining-94.40057)<1e-8);
-    assert(claude[1].reset==ParseRfc3339("2026-12-05T17:35:38Z"));
-    assert(!gemini[0].available && !gemini[1].available);
-    assert(SelectAgyGroup(quotas,0)==AgyGroup::ClaudeGpt);
-
-    const auto models=Json::parse(R"({"buckets":[
-        {"modelId":"gemini-3-flash","tokenType":"WTUS","resetTime":"2026-11-29T06:21:53Z","remainingFraction":0.89696044},
-        {"modelId":"gemini-3-pro","resetTime":"2026-11-29T06:30:00Z","remainingFraction":0.95},
-        {"modelId":"gemini-3-other","remainingFraction":0.1},
-        {"modelId":"gemini-3-missing","resetTime":"2026-11-29T06:30:00Z"},
-        {"modelId":"claude-opus","resetTime":"2026-11-29T06:00:00Z","remainingFraction":0.05}]})");
-    quotas.gemini.windows[0]=ParseAgyGeminiFiveHour(models);
-    assert(gemini[0].available && std::abs(gemini[0].remaining-89.696044)<1e-8);
-    assert(gemini[0].reset==ParseRfc3339("2026-11-29T06:21:53Z"));
-    assert(SelectAgyGroup(quotas,0)==AgyGroup::Gemini);
-    assert(SelectAgyGroup(quotas,1)==AgyGroup::ClaudeGpt);
-    quotas.gemini.windows[1]=claude[1];
-    assert(SelectAgyGroup(quotas,1)==AgyGroup::Gemini);
-    quotas.claudeGpt.windows[0]={true,20,0};
-    assert(SelectAgyGroup(quotas,0)==AgyGroup::ClaudeGpt);
+    auto sample=AgyFixture();
+    auto parsed=ParseAgyUsage(sample.dump());
+    assert(parsed.state==QueryState::Ready && parsed.agy.claudeGpt.windows[0].reset==0);
+    assert(parsed.agy.gemini.windows[1].reset==4070908800LL);
+    auto& groups=sample["command"]["data"]["groups"];
+    groups.erase(0);
+    auto partial=ParseAgyUsage(sample.dump());
+    assert(partial.agy.gemini.windows[0].available && !partial.agy.claudeGpt.windows[0].available);
+    groups[0]["buckets"][0]["remaining_fraction"]=1.01;
+    assert(ParseAgyUsage(sample.dump()).state==QueryState::Unavailable);
+    assert(ParseAgyUsage(R"({"status":"SUCCESS","response":"100%"})").state==QueryState::Unavailable);
+    AgyQuotas quotas{};
     quotas.claudeGpt.windows[0]={true,0,0};
     quotas.claudeGpt.windows[1]={true,72,0};
     quotas.gemini.windows[1]={true,31,0};
@@ -104,19 +108,7 @@ static void AgyParsing(){
     quotas={};
     assert(!quotas.For(SelectAgyGroup(quotas,0)).windows[0].available);
 
-    quotas=ParseAgySummary(Json::parse(R"({"groups":[
-        {"displayName":"unrelated","buckets":[{"window":"5h","remainingFraction":0}]},
-        {"displayName":"GEMINI models","buckets":[{"window":"5h"},{"bucketId":"gemini-weekly","window":"weekly","remainingFraction":0.96},
-            {"bucketId":"gemini-argon-wtu-weekly","window":"weekly","remainingFraction":0.14}]},
-        {"displayName":"Gemini 4 Argon","buckets":[{"window":"weekly","remainingFraction":0.08}]},
-        {"displayName":"gPt Models","buckets":[{"window":"weekly","resetTime":"2026-12-05T17:35:38Z"}]}]})"));
-    assert(gemini[0].available && gemini[0].remaining==100 && !gemini[0].reset);
-    assert(gemini[1].available && gemini[1].remaining==96);
-    assert(!claude[1].available);
-    assert(ParseAgyProject(Json{{"cloudaicompanionProject","aicode-consumers"}})=="aicode-consumers");
-    assert(ParseAgyProject(Json{{"cloudaicompanionProject",{{"id","aicode-consumers"}}}})=="aicode-consumers");
-    assert(ParseAgyProject(Json::object()).empty());
-    std::cout<<"PASS: agy summary and model buckets, project formats, selection ties and unavailable windows, RFC3339\n";
+
 }
 
 static void TooltipFormatting(){
@@ -135,27 +127,6 @@ static void TooltipFormatting(){
         L"\nagy Gemini 5h: 25% (resets in 3h 25m)\nagy Gemini week: N/A"
         L"\nagy Claude/GPT 5h: 0%\nagy Claude/GPT week: 10% (resets in 1d 20h)");
     std::cout<<"PASS: six tooltip lines, used and remaining values, omitted reset suffixes\n";
-}
-
-static void AgyProxyRules(){
-    constexpr auto host=L"daily-cloudcode-pa.googleapis.com";
-    auto proxy=agy::ManualProxy(host,L"proxy.example:8080",L"<local>");
-    assert(std::string_view(proxy.source)=="system-manual" && proxy.address==L"proxy.example:8080");
-    proxy=agy::ManualProxy(host,L"http=a:1; HTTPS=b:2",L"other.example");
-    assert(proxy.address==L"b:2" && proxy.bypass==L"other.example");
-    assert(agy::ManualProxy(host,L"http=a:1;https=b:2",L"localhost;*.GoogleAPIs.com").address.empty());
-    assert(agy::ManualProxy(host,L"http=a:1",L"").address.empty());
-    constexpr wchar_t parent[]=L"=C:=C:\\temp\0ALL_PROXY=old\0hTTp_proxy=old\0https_proxy=old\0No_Proxy=*\0Path=a=b\0";
-    auto checkBlock=[](const std::vector<wchar_t>& block,const auto& expected){
-        assert(block.size()==std::size(expected) && std::equal(block.begin(),block.end(),expected));
-    };
-    checkBlock(agy::CliEnvironment(parent,L"proxy.example:8080",L"oauth2.googleapis.com"),
-        L"=C:=C:\\temp\0HTTPS_PROXY=http://proxy.example:8080\0NO_PROXY=oauth2.googleapis.com\0Path=a=b\0");
-    checkBlock(agy::CliEnvironment(parent,L"https://secure.example",L""),
-        L"=C:=C:\\temp\0HTTPS_PROXY=https://secure.example\0Path=a=b\0");
-    checkBlock(agy::CliEnvironment(parent,L"",L""),L"=C:=C:\\temp\0Path=a=b\0");
-    checkBlock(agy::CliEnvironment(L"",L"",L""),L"\0");
-    std::cout<<"PASS: agy manual proxy address, HTTPS-specific entry and bypass rules\n";
 }
 
 static int MockAppServer(){
@@ -205,7 +176,7 @@ static void TestPoll(ITMPlugin* plugin){
         Sleep(25);
     }
     assert(ready && std::wstring(plugin->GetItem(1)->GetItemValueText())==L"76%");
-    assert(std::wstring(plugin->GetItem(6)->GetItemValueText())==L"N/A");
+    assert(!plugin->GetItem(6));
     assert(std::wstring(plugin->GetItem(2)->GetItemValueText())==L"4h 30m");
     assert(std::wstring(plugin->GetItem(3)->GetItemValueText())==L"1d 21h");
     assert(std::wstring(plugin->GetItem(4)->GetItemValueText())==L"5h: 88%\n4h 30m");
@@ -215,15 +186,53 @@ static void TestPoll(ITMPlugin* plugin){
     plugin->OnPluginCommand(0,nullptr,nullptr);
 }
 
+static void CheckRegisteredItems(ITMPlugin* p,int count){
+    const wchar_t* names[]={L"5h额度",L"周额度",L"5h刷新时间",L"周额度刷新时间",L"5h两行块",L"周额度两行块"};
+    const wchar_t* ids[]={L"quota_5h_remaining",L"quota_week_remaining",L"quota_5h_reset",L"quota_week_reset",L"quota_5h_block",L"quota_week_block"};
+    const wchar_t* labels[]={L"5h: ",L"week: ",L"",L"",L"",L""};
+    const wchar_t* samples[]={L"100%",L"100%",L"4h 59m",L"99d 23h",L"week: 100%",L"week: 100%"};
+    const wchar_t* prefixes[]={L"",L"agy 使用较多 ",L"agy Gemini ",L"agy Claude/GPT "};
+    const wchar_t* idPrefixes[]={L"codex_",L"agy_",L"agy_gemini_",L"agy_claude_gpt_"};
+    for(int n=0;n<count;++n){
+        auto item=p->GetItem(n);const int kind=n%6;const int view=n/6;
+        assert(item && item->GetItemName()==std::wstring(prefixes[view])+names[kind]);
+        assert(item->GetItemId()==std::wstring(idPrefixes[view])+ids[kind]);
+        assert(item->GetItemLableText()==std::wstring(labels[kind]));
+        assert(item->GetItemValueSampleText()==std::wstring(samples[kind]));
+        if(kind==2 || kind==3)assert(item->GetItemWidth()<p->GetItem(0)->GetItemWidth());
+        assert(item->IsCustomDraw() && item->IsDoubleLineExclusive()==(kind>=4));
+    }
+    assert(!p->GetItem(count));
+}
+
 int wmain(int argc,wchar_t** argv){
     if(argc<2)return 2;
+    if(std::wstring_view(argv[1])==L"-p"){
+        if(argc!=5 || std::wstring_view(argv[2])!=L"/usage" || std::wstring_view(argv[3])!=L"--output-format" ||
+            std::wstring_view(argv[4])!=L"json")return 2;
+        std::cerr<<"mock-private-stderr";
+        auto sample=AgyFixture();sample["response"]="mock-private-stdout";
+        std::cout<<sample.dump();
+        return 0;
+    }
     if(std::wstring_view(argv[1])==L"app-server")return MockAppServer();
+    std::mt19937 random(42);
+    for(unsigned seconds:{5u,17u,300u,1800u}){
+        const auto base=seconds*1000;
+        assert(PollDelayMs(seconds,false,random)==base);
+        bool varied=false;
+        for(int i=0;i<200;++i){
+            const auto delay=PollDelayMs(seconds,true,random);
+            assert(delay>=5000 && delay<=1800000 && delay>=base-base/10 && delay<=base+base/10);
+            if(delay!=base)varied=true;
+        }
+        assert(varied);
+    }
     auto errorSummary=RpcErrorSummary(Json{{"code",-32000},{"message","401 auth token secret-test-value"}});
     assert(errorSummary["rpc_code"]==-32000 && errorSummary.dump().find("secret-test-value")==std::string::npos);
     assert(errorSummary["error_tags"].size()==3);
     AgyParsing();
     TooltipFormatting();
-    AgyProxyRules();
 
     Window w{true,76,1900000000};assert(Percent(w,false)==L"76%" && Percent(w,true)==L"24%");
     w.remaining=76.8;assert(Percent(w,false)==L"76%");
@@ -252,27 +261,28 @@ int wmain(int argc,wchar_t** argv){
     j["rateLimitsByLimitId"]={{"codex",{{"primary",window(21,10080)},{"secondary",nullptr}}}};q=ParseQuota(j);assert(!q.windows[0].available && q.windows[1].remaining==79);
     j["rateLimitsByLimitId"]={{"other",{{"primary",window(10,300)}}}};bool rejected=false;try{ParseQuota(j);}catch(...){rejected=true;}assert(rejected);
     TestProfile profile;
-    if(argc==2)profile.Create();
+    if(argc==2){
+        profile.Create();
+    }
     if(argc>2 && std::wstring(argv[2])==L"--settings"){
         assert(argc==4);SetEnvironmentVariableW(L"APPDATA",argv[3]);SetEnvironmentVariableW(L"LOCALAPPDATA",argv[3]);
     }
     auto dll=LoadLibraryW(argv[1]);if(!dll){std::cerr<<"LoadLibrary failed "<<GetLastError()<<std::endl;return 3;}auto entry=reinterpret_cast<ITMPlugin*(*)()>(GetProcAddress(dll,"TMPluginGetInstance"));assert(entry);auto p=entry();assert(p==entry() && !p->GetItem(-1) && !p->GetItem(24));
-    const wchar_t* names[]={L"5h额度",L"周额度",L"5h刷新时间",L"周额度刷新时间",L"5h两行块",L"周额度两行块"};
-    const wchar_t* ids[]={L"quota_5h_remaining",L"quota_week_remaining",L"quota_5h_reset",L"quota_week_reset",L"quota_5h_block",L"quota_week_block"};
-    const wchar_t* labels[]={L"5h: ",L"week: ",L"",L"",L"",L""};
-    const wchar_t* samples[]={L"100%",L"100%",L"4h 59m",L"99d 23h",L"week: 100%",L"week: 100%"};
-    const wchar_t* prefixes[]={L"",L"agy 使用较多 ",L"agy Gemini ",L"agy Claude/GPT "};
-    const wchar_t* idPrefixes[]={L"codex_",L"agy_",L"agy_gemini_",L"agy_claude_gpt_"};
-    for(int n=0;n<24;++n){
-        auto item=p->GetItem(n);const int kind=n%6;const int view=n/6;
-        assert(item && item->GetItemName()==std::wstring(prefixes[view])+names[kind]);
-        assert(item->GetItemId()==std::wstring(idPrefixes[view])+ids[kind]);
-        assert(item->GetItemLableText()==std::wstring(labels[kind]));
-        assert(item->GetItemValueSampleText()==std::wstring(samples[kind]));
-        if(kind==2 || kind==3)assert(item->GetItemWidth()<p->GetItem(0)->GetItemWidth());
-        assert(item->IsCustomDraw() && item->IsDoubleLineExclusive()==(kind>=4));
+    if(argc==3 && std::wstring_view(argv[2])==L"--live-agy"){
+        assert(p->GetItem(19));
+        p->DataRequired();
+        for(int i=0;i<330 && std::wstring(p->GetItem(12)->GetItemValueText())==L"...";++i)Sleep(200);
+        for(int n:{12,13,18,19}){
+            std::wstring value=p->GetItem(n)->GetItemValueText();
+            if(value.empty() || value.back()!=L'%'){Print(value);return 7;}
+        }
+        std::cout<<"PASS: live CLI returned four quota percentages through the DLL\n";
+        FreeLibrary(dll);return 0;
     }
-    assert(std::wstring(p->GetInfo(ITMPlugin::TMI_VERSION))==L"1.5.3");
+    int registeredCount=p->GetItem(6)?ItemCount:ItemsPerView;
+    if(argc==2)assert(registeredCount==ItemsPerView);
+    CheckRegisteredItems(p,registeredCount);
+    assert(std::wstring(p->GetInfo(ITMPlugin::TMI_VERSION))==L"1.8.0");
     assert(std::wstring(p->GetCommandName(0))==L"立即刷新额度");
     if(argc>2 && std::wstring(argv[2])==L"--settings")Settings(p);
     else if(argc>2 && (std::wstring(argv[2])==L"--live" || std::wstring(argv[2])==L"--live-switch")){
@@ -302,6 +312,32 @@ int wmain(int argc,wchar_t** argv){
             if(line.find("query_success")!=std::string::npos)queried=true;
         }
         assert(queried);
+        // Re-enumerate after a fresh load, as the host does on restart.
+        auto config=profile.directory/L"TrafficMonitor/CodexQuota.ini";
+        for(const wchar_t* setting:{L"1",static_cast<const wchar_t*>(nullptr)}){
+            assert(WritePrivateProfileStringW(L"CodexQuota",L"AgyEnabled",setting,config.c_str()));
+            dll=LoadLibraryW(argv[1]);assert(dll);
+            entry=reinterpret_cast<ITMPlugin*(*)()>(GetProcAddress(dll,"TMPluginGetInstance"));assert(entry);
+            p=entry();
+            CheckRegisteredItems(p,setting?ItemCount:ItemsPerView);
+            if(setting){
+                Render(p,nullptr);
+                auto mock=profile.directory/L"agy/bin/agy.exe";
+                std::filesystem::create_directories(mock.parent_path());
+                std::filesystem::copy_file(std::filesystem::absolute(argv[0]),mock);
+                p->DataRequired();
+                for(int i=0;i<1200 && std::wstring(p->GetItem(12)->GetItemValueText())==L"...";++i)Sleep(25);
+                for(auto [id,value]:{std::pair{12,L"50%"},{13,L"72%"},{18,L"100%"},{19,L"4%"},{20,L"—"},{6,L"50%"},{7,L"4%"}})
+                    assert(std::wstring(p->GetItem(id)->GetItemValueText())==value);
+                std::ifstream diagnostics(profile.directory/L"TrafficMonitor/CodexQuota.log");
+                std::string contents((std::istreambuf_iterator<char>(diagnostics)),{});
+                assert(contents.find("mock-private")==contents.npos);
+            }
+            assert(FreeLibrary(dll));
+            for(int i=0;i<200 && GetModuleHandleW(L"CodexQuota.dll");++i)Sleep(25);
+            assert(!GetModuleHandleW(L"CodexQuota.dll"));
+        }
+        std::cout<<"PASS: registered 6 items when disabled or unset, 24 when enabled\n";
         std::cout<<"PASS: offline Codex RPC worker, agy disabled, unload during a poll\n";
     }
     return 0;

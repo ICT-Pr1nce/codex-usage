@@ -4,12 +4,13 @@
 #include <filesystem>
 #include <mutex>
 #include <ctime>
+#include <sstream>
 #include <vector>
 #include "PluginInterface.h"
 #include "Quota.h"
 #include "Rendering.h"
 #include "Diagnostics.h"
-#include "AgyQuota.h"
+#include <memory>
 #include <shellapi.h>
 namespace fs=std::filesystem;
 static HMODULE moduleHandle;
@@ -21,32 +22,60 @@ struct Handle {
 };
 static std::wstring Env(const wchar_t* key){ wchar_t b[32768]{}; DWORD n=GetEnvironmentVariableW(key,b,32768);return n && n<32768?std::wstring(b,n):L""; }
 static fs::path ModuleDir(){ wchar_t b[32768]{};GetModuleFileNameW(moduleHandle,b,32768);return fs::path(b).parent_path(); }
+static bool Cancelled(HANDLE cancel){return WaitForSingleObject(cancel,0)==WAIT_OBJECT_0;}
+#include "AgyUsage.h"
+#include "CliProxy.h"
+#include "PollInterval.h"
 static fs::path UserConfig(){ return fs::path(Env(L"APPDATA"))/L"TrafficMonitor/CodexQuota.ini"; }
 static fs::path ActiveConfig(){ std::error_code ec;auto p=UserConfig();return fs::is_regular_file(p,ec)?p:ModuleDir()/L"CodexQuota.ini"; }
-static unsigned Refresh(){ return std::clamp(GetPrivateProfileIntW(L"CodexQuota",L"RefreshSeconds",60,ActiveConfig().c_str()),5u,1800u); }
+static unsigned Refresh(){ return std::clamp(GetPrivateProfileIntW(L"CodexQuota",L"RefreshSeconds",60,ActiveConfig().c_str()),MinPollSeconds,MaxPollSeconds); }
 static unsigned AgyRefresh(){
     const auto seconds=static_cast<int>(GetPrivateProfileIntW(L"CodexQuota",L"AgyRefreshSeconds",300,ActiveConfig().c_str()));
-    return std::clamp(seconds,120,1800);
+    return std::clamp(seconds,int(MinPollSeconds),int(MaxPollSeconds));
 }
 static std::wstring ConfigPath(){ wchar_t p[32768]{};GetPrivateProfileStringW(L"CodexQuota",L"CodexPath",L"",p,32768,ActiveConfig().c_str());return p; }
 static bool ShowUsed(){return GetPrivateProfileIntW(L"CodexQuota",L"ShowUsed",0,ActiveConfig().c_str())!=0;}
-static bool AgyEnabled(){return GetPrivateProfileIntW(L"CodexQuota",L"AgyEnabled",1,ActiveConfig().c_str())!=0;}
-struct Options { unsigned seconds=60;std::wstring path;bool saved=false;bool showUsed=false;bool agyEnabled=true; };
+static bool AgyEnabled(){return GetPrivateProfileIntW(L"CodexQuota",L"AgyEnabled",0,ActiveConfig().c_str())!=0;}
+static bool AgyJitter(){return GetPrivateProfileIntW(L"CodexQuota",L"AgyJitter",0,ActiveConfig().c_str())!=0;}
+struct Options {
+    unsigned seconds=Refresh(),agySeconds=AgyRefresh();
+    std::wstring path=ConfigPath();
+    bool saved=false,showUsed=ShowUsed(),agyEnabled=AgyEnabled(),agyJitter=AgyJitter();
+};
+static bool ReadInterval(HWND dialog,int editId,int unitId,const wchar_t* error,unsigned& seconds){
+    BOOL valid=FALSE;
+    const UINT amount=GetDlgItemInt(dialog,editId,&valid,FALSE);
+    const bool minutes=SendDlgItemMessageW(dialog,unitId,CB_GETCURSEL,0,0)==1;
+    const auto value=static_cast<unsigned long long>(amount)*(minutes?60:1);
+    if(!valid || value<MinPollSeconds || value>MaxPollSeconds){
+        MessageBoxW(dialog,error,L"查询间隔",MB_OK|MB_ICONWARNING);
+        SetFocus(GetDlgItem(dialog,editId));
+        return false;
+    }
+    seconds=static_cast<unsigned>(value);
+    return true;
+}
 static INT_PTR CALLBACK OptionsProc(HWND dialog,UINT message,WPARAM wp,LPARAM lp){
     auto o=reinterpret_cast<Options*>(GetWindowLongPtrW(dialog,DWLP_USER));
     if(message==WM_INITDIALOG){
         o=reinterpret_cast<Options*>(lp);SetWindowLongPtrW(dialog,DWLP_USER,lp);
         int dpi=static_cast<int>(GetDpiForWindow(dialog));
-        SetWindowPos(dialog,nullptr,0,0,MulDiv(490,dpi,96),MulDiv(370,dpi,96),SWP_NOMOVE|SWP_NOZORDER);
+        SetWindowPos(dialog,nullptr,0,0,MulDiv(490,dpi,96),MulDiv(461,dpi,96),SWP_NOMOVE|SWP_NOZORDER);
         auto add=[&](const wchar_t* cls,const wchar_t* text,DWORD style,int x,int y,int w,int h,int id){
             auto c=CreateWindowExW(0,cls,text,WS_CHILD|WS_VISIBLE|style,MulDiv(x,dpi,96),MulDiv(y,dpi,96),MulDiv(w,dpi,96),MulDiv(h,dpi,96),dialog,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),moduleHandle,nullptr);
             SendMessageW(c,WM_SETFONT,reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),TRUE);return c;
         };
-        add(L"STATIC",L"Codex 查询间隔（5 秒至 30 分钟）",0,16,14,400,24,0);
-        bool mins=o->seconds%60==0;auto value=std::to_wstring(mins?o->seconds/60:o->seconds);
-        add(L"EDIT",value.c_str(),WS_BORDER|WS_TABSTOP|ES_NUMBER,16,44,145,27,100);
-        auto combo=add(L"COMBOBOX",L"",WS_TABSTOP|CBS_DROPDOWNLIST,176,44,170,100,101);
-        SendMessageW(combo,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"秒"));SendMessageW(combo,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"分钟"));SendMessageW(combo,CB_SETCURSEL,mins?1:0,0);
+        auto addInterval=[&](const wchar_t* label,unsigned seconds,int y,int editId,int unitId){
+            add(L"STATIC",label,0,16,y,440,23,0);
+            const bool mins=seconds%60==0;
+            const auto value=std::to_wstring(mins?seconds/60:seconds);
+            add(L"EDIT",value.c_str(),WS_BORDER|WS_TABSTOP|ES_NUMBER,16,y+27,145,27,editId);
+            auto unit=add(L"COMBOBOX",L"",WS_TABSTOP|CBS_DROPDOWNLIST,176,y+27,170,100,unitId);
+            SendMessageW(unit,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"秒"));
+            SendMessageW(unit,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"分钟"));
+            SendMessageW(unit,CB_SETCURSEL,mins?1:0,0);
+        };
+        addInterval(L"Codex 查询间隔（5 秒至 30 分钟）",o->seconds,14,100,101);
         add(L"STATIC",L"Codex 程序路径（留空自动检测）",0,16,87,430,24,0);
         add(L"EDIT",o->path.c_str(),WS_BORDER|WS_TABSTOP|ES_AUTOHSCROLL,16,116,440,27,102);
         add(L"STATIC",L"显示内容",0,16,160,110,24,0);
@@ -54,32 +83,38 @@ static INT_PTR CALLBACK OptionsProc(HWND dialog,UINT message,WPARAM wp,LPARAM lp
         SendMessageW(mode,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"剩余量"));
         SendMessageW(mode,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"使用量"));
         SendMessageW(mode,CB_SETCURSEL,o->showUsed?1:0,0);
-        add(L"BUTTON",L"启用 Antigravity (agy) 额度查询",WS_TABSTOP|BS_AUTOCHECKBOX,16,205,440,27,105);
+        add(L"BUTTON",L"启用 agy CLI 额度查询",WS_TABSTOP|BS_AUTOCHECKBOX,16,205,440,27,105);
         CheckDlgButton(dialog,105,o->agyEnabled?BST_CHECKED:BST_UNCHECKED);
-        add(L"BUTTON",L"保存",WS_TABSTOP|BS_DEFPUSHBUTTON,256,284,90,30,IDOK);
-        add(L"BUTTON",L"取消",WS_TABSTOP,360,284,90,30,IDCANCEL);
+        addInterval(L"agy 查询间隔（5 秒至 30 分钟）",o->agySeconds,237,106,107);
+        add(L"BUTTON",L"agy 查询间隔随机波动（±10%）",WS_TABSTOP|BS_AUTOCHECKBOX,16,299,440,24,108);
+        CheckDlgButton(dialog,108,o->agyJitter?BST_CHECKED:BST_UNCHECKED);
+        add(L"STATIC",L"保存后查询开关立即生效；重启 TrafficMonitor 后更新显示列表。",0,16,330,445,22,0);
+        add(L"STATIC",L"首次使用请在终端运行 agy 并登录。",0,16,352,445,22,0);
+        add(L"BUTTON",L"保存",WS_TABSTOP|BS_DEFPUSHBUTTON,256,379,90,30,IDOK);
+        add(L"BUTTON",L"取消",WS_TABSTOP,360,379,90,30,IDCANCEL);
         SetFocus(GetDlgItem(dialog,100));return FALSE;
     }
     if(message==WM_COMMAND && LOWORD(wp)==IDOK && o){
-        BOOL valid=FALSE;UINT amount=GetDlgItemInt(dialog,100,&valid,FALSE);
-        bool mins=SendDlgItemMessageW(dialog,101,CB_GETCURSEL,0,0)==1;
-        auto seconds=static_cast<unsigned long long>(amount)*(mins?60:1);
-        if(!valid || seconds<5 || seconds>1800){ MessageBoxW(dialog,L"请输入 5–1800 秒，或 1–30 分钟。",L"查询间隔",MB_OK|MB_ICONWARNING);return TRUE; }
+        unsigned seconds,agySeconds;
+        if(!ReadInterval(dialog,100,101,L"Codex 请输入 5–1800 秒，或 1–30 分钟。",seconds) ||
+           !ReadInterval(dialog,106,107,L"agy 请输入 5–1800 秒，或 1–30 分钟。",agySeconds))return TRUE;
         wchar_t path[32768]{};GetDlgItemTextW(dialog,102,path,32768);
         if(*path){std::error_code ec;fs::path p(path);if(!p.is_absolute() || p.extension()!=L".exe" || !fs::is_regular_file(p,ec)){MessageBoxW(dialog,L"请输入实际 codex.exe 的绝对路径，或留空。",L"程序路径",MB_OK|MB_ICONWARNING);return TRUE;}}
         bool showUsed=SendDlgItemMessageW(dialog,104,CB_GETCURSEL,0,0)==1;
         bool agyEnabled=IsDlgButtonChecked(dialog,105)==BST_CHECKED;
-        auto agySeconds=std::to_wstring(AgyRefresh());
+        const bool jitter=IsDlgButtonChecked(dialog,108)==BST_CHECKED;
+        const auto agyValue=std::to_wstring(agySeconds);
         auto config=UserConfig();std::error_code ec;fs::create_directories(config.parent_path(),ec);
         auto value=std::to_wstring(seconds);
         if(ec || !WritePrivateProfileStringW(L"CodexQuota",L"CodexPath",path,config.c_str()) ||
            !WritePrivateProfileStringW(L"CodexQuota",L"RefreshSeconds",value.c_str(),config.c_str()) ||
-           !WritePrivateProfileStringW(L"CodexQuota",L"AgyRefreshSeconds",agySeconds.c_str(),config.c_str()) ||
+           !WritePrivateProfileStringW(L"CodexQuota",L"AgyRefreshSeconds",agyValue.c_str(),config.c_str()) ||
+           !WritePrivateProfileStringW(L"CodexQuota",L"AgyJitter",jitter?L"1":L"0",config.c_str()) ||
            !WritePrivateProfileStringW(L"CodexQuota",L"ShowUsed",showUsed?L"1":L"0",config.c_str()) ||
            !WritePrivateProfileStringW(L"CodexQuota",L"AgyEnabled",agyEnabled?L"1":L"0",config.c_str())){
             MessageBoxW(dialog,L"配置保存失败，请检查配置目录权限。",L"Codex Quota",MB_OK|MB_ICONERROR);return TRUE;
         }
-        o->seconds=static_cast<unsigned>(seconds);o->showUsed=showUsed;o->agyEnabled=agyEnabled;
+        o->seconds=seconds;o->agySeconds=agySeconds;o->agyJitter=jitter;o->showUsed=showUsed;o->agyEnabled=agyEnabled;
         o->saved=true;EndDialog(dialog,IDOK);return TRUE;
     }
     if(message==WM_CLOSE || (message==WM_COMMAND && LOWORD(wp)==IDCANCEL)){EndDialog(dialog,IDCANCEL);return TRUE;}
@@ -108,6 +143,99 @@ public:
     int GetItemWidthEx(void* dc)const override;
     void DrawItem(void* dc,int x,int y,int w,int h,bool dark)override;
 };
+// Both CLIs run in a kill-on-close job with an explicit handle allowlist.
+static const wchar_t* StartCli(const fs::path& exe,const wchar_t* args,wchar_t* environment,
+    Handle* input,Handle& output,Handle& process,Handle& job){
+    SECURITY_ATTRIBUTES sa{sizeof(sa),nullptr,TRUE};Handle childInput,childOutput,childError;
+    if(input){
+        if(!CreatePipe(&childInput.h,&input->h,&sa,0))return L"stdin pipe";
+    }else{
+        childInput.h=CreateFileW(L"NUL",GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,&sa,OPEN_EXISTING,0,nullptr);
+        if(childInput.h==INVALID_HANDLE_VALUE)return L"stdin";
+    }
+    if(!CreatePipe(&output.h,&childOutput.h,&sa,0))return L"无法创建通信管道";
+    if((input && !SetHandleInformation(input->h,HANDLE_FLAG_INHERIT,0)) || !SetHandleInformation(output.h,HANDLE_FLAG_INHERIT,0))return L"pipe inheritance";
+    childError.h=CreateFileW(L"NUL",GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,&sa,OPEN_EXISTING,0,nullptr);
+    if(childError.h==INVALID_HANDLE_VALUE)return L"无法初始化进程输出";
+    STARTUPINFOEXW si{};si.StartupInfo.cb=sizeof(si);si.StartupInfo.dwFlags=STARTF_USESTDHANDLES|STARTF_USESHOWWINDOW;si.StartupInfo.wShowWindow=SW_HIDE;
+    si.StartupInfo.hStdInput=childInput.h;si.StartupInfo.hStdOutput=childOutput.h;si.StartupInfo.hStdError=childError.h;
+    SIZE_T bytes=0;InitializeProcThreadAttributeList(nullptr,1,0,&bytes);std::vector<unsigned char> storage(bytes);si.lpAttributeList=reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
+    if(!InitializeProcThreadAttributeList(si.lpAttributeList,1,0,&bytes))return L"无法初始化进程属性";
+    HANDLE inherited[]={childInput.h,childOutput.h,childError.h};
+    if(!UpdateProcThreadAttribute(si.lpAttributeList,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,inherited,sizeof(inherited),nullptr,nullptr)){
+        DeleteProcThreadAttributeList(si.lpAttributeList);return L"无法设置通信句柄";
+    }
+    job.h=CreateJobObjectW(nullptr,nullptr);JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if(!job.h || !SetInformationJobObject(job.h,JobObjectExtendedLimitInformation,&limits,sizeof(limits))){
+        DeleteProcThreadAttributeList(si.lpAttributeList);return L"无法管理查询进程";
+    }
+    std::wstring command=L"\""+exe.wstring()+L"\" "+args;PROCESS_INFORMATION pi{};
+    BOOL ok=CreateProcessW(exe.c_str(),command.data(),nullptr,nullptr,TRUE,CREATE_NO_WINDOW|CREATE_SUSPENDED|EXTENDED_STARTUPINFO_PRESENT|CREATE_UNICODE_ENVIRONMENT,environment,exe.parent_path().c_str(),&si.StartupInfo,&pi);
+    DeleteProcThreadAttributeList(si.lpAttributeList);
+    if(!ok)return L"无法启动 CLI";
+    process.h=pi.hProcess;Handle thread;thread.h=pi.hThread;
+    if(!AssignProcessToJobObject(job.h,process.h) || ResumeThread(thread.h)==static_cast<DWORD>(-1)){
+        TerminateProcess(process.h,1);
+        return L"无法运行查询进程";
+    }
+    return nullptr;
+}
+
+static fs::path FindOnPath(const wchar_t* file){
+    std::wistringstream paths(Env(L"PATH"));
+    std::wstring part;
+    std::error_code ec;
+    while(std::getline(paths,part,L';')){
+        if(part.size()>1 && part.front()==L'"' && part.back()==L'"')part=part.substr(1,part.size()-2);
+        fs::path candidate=fs::path(part)/file;
+        if(candidate.is_absolute() && fs::is_regular_file(candidate,ec))return candidate;
+    }
+    return {};
+}
+
+static QueryResult ReadAgyCli(HANDLE cancel){
+    auto failure=[](const wchar_t* reason){return QueryResult{{},QueryState::Unavailable,reason};};
+    std::error_code ec;
+    fs::path exe=fs::path(Env(L"LOCALAPPDATA"))/L"agy/bin/agy.exe";
+    if(!exe.is_absolute() || !fs::is_regular_file(exe,ec))exe=FindOnPath(L"agy.exe");
+    if(exe.empty())return failure(L"CLI");
+    std::optional<agy::Proxy> proxy;
+    if(!agy::ResolveCliProxy(cancel,proxy))return failure(L"PROXY");
+    if(Cancelled(cancel))return {};
+    auto environment=agy::BackgroundCliEnvironment(proxy?&*proxy:nullptr);
+    if(environment.empty())return failure(L"EXEC");
+    Handle output,process,job;
+    if(StartCli(exe,L"-p /usage --output-format json",environment.data(),nullptr,output,process,job))
+        return failure(L"EXEC");
+    const auto deadline=GetTickCount64()+45000;
+    std::string response;
+    bool exited=false;
+    HANDLE events[]={cancel,process.h};
+    while(!Cancelled(cancel)){
+        if(GetTickCount64()>=deadline)return failure(L"TIME");
+        DWORD available=0;
+        if(!PeekNamedPipe(output.h,nullptr,0,nullptr,&available,nullptr) && GetLastError()!=ERROR_BROKEN_PIPE)
+            return failure(L"PIPE");
+        if(available){
+            char buffer[8192];DWORD count=0;
+            if(!ReadFile(output.h,buffer,std::min<DWORD>(available,sizeof(buffer)),&count,nullptr) || !count)
+                return failure(L"PIPE");
+            if(response.size()+count>256*1024)return failure(L"DATA");
+            response.append(buffer,count);
+            continue;
+        }
+        if(exited){
+            DWORD code=0;
+            if(!GetExitCodeProcess(process.h,&code) || code!=0)return failure(L"ERR");
+            return ParseAgyUsage(response);
+        }
+        auto wait=WaitForMultipleObjects(2,events,FALSE,25);
+        if(wait==WAIT_FAILED)return failure(L"EXEC");
+        exited=wait==WAIT_OBJECT_0+1;
+    }
+    return {};
+}
+
 class CodexQuery {
     Handle input,output,process,job;
     int stage=0;
@@ -121,8 +249,7 @@ class CodexQuery {
         if(!configured.empty()){fs::path p(configured);return p.is_absolute() && p.extension()==L".exe" && fs::is_regular_file(p,ec)?p:fs::path{};}
         fs::path desktop=fs::path(Env(L"LOCALAPPDATA"))/L"Programs/OpenAI/Codex/bin/codex.exe";
         if(desktop.is_absolute() && fs::is_regular_file(desktop,ec))return desktop;
-        auto paths=Env(L"PATH");
-        for(size_t start=0;start<paths.size();){auto end=paths.find(L';',start);auto part=paths.substr(start,end==std::wstring::npos?end:end-start);if(part.size()>1 && part.front()==L'"' && part.back()==L'"')part=part.substr(1,part.size()-2);auto p=fs::path(part)/L"codex.exe";if(p.is_absolute() && fs::is_regular_file(p,ec))return p;if(end==std::wstring::npos)break;start=end+1;}
+        auto fromPath=FindOnPath(L"codex.exe");if(!fromPath.empty())return fromPath;
         auto npm=fs::path(Env(L"APPDATA"))/L"npm/node_modules/@openai";
         if(fs::is_directory(npm,ec)){size_t visited=0;for(fs::recursive_directory_iterator it(npm,fs::directory_options::skip_permission_denied,ec),end;it!=end && !ec && visited++<3000;it.increment(ec)){if(it.depth()>8){it.disable_recursion_pending();continue;}if(it->path().filename()==L"codex.exe" && it->is_regular_file(ec))return it->path();}}
         return {};
@@ -132,32 +259,10 @@ class CodexQuery {
         queryStarted=GetTickCount64();
         Diagnostic("query_start",{{"http_proxy_present",!Env(L"HTTP_PROXY").empty()},{"https_proxy_present",!Env(L"HTTPS_PROXY").empty()},{"all_proxy_present",!Env(L"ALL_PROXY").empty()},{"custom_codex_home",!Env(L"CODEX_HOME").empty()}});
         auto exe=FindCodex();if(exe.empty())return L"找不到 codex.exe；请在插件选项中设置程序路径";
-        if(agy::Cancelled(cancel))return L"查询已取消";
-        SECURITY_ATTRIBUTES sa{sizeof(sa),nullptr,TRUE};Handle childInput,childOutput,childError;
-        if(!CreatePipe(&childInput.h,&input.h,&sa,0) || !CreatePipe(&output.h,&childOutput.h,&sa,0))return L"无法创建通信管道";
-        SetHandleInformation(input.h,HANDLE_FLAG_INHERIT,0);SetHandleInformation(output.h,HANDLE_FLAG_INHERIT,0);
-        childError.h=CreateFileW(L"NUL",GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,&sa,OPEN_EXISTING,0,nullptr);
-        if(childError.h==INVALID_HANDLE_VALUE)return L"无法初始化进程输出";
-        STARTUPINFOEXW si{};si.StartupInfo.cb=sizeof(si);si.StartupInfo.dwFlags=STARTF_USESTDHANDLES|STARTF_USESHOWWINDOW;si.StartupInfo.wShowWindow=SW_HIDE;
-        si.StartupInfo.hStdInput=childInput.h;si.StartupInfo.hStdOutput=childOutput.h;si.StartupInfo.hStdError=childError.h;
-        SIZE_T bytes=0;InitializeProcThreadAttributeList(nullptr,1,0,&bytes);std::vector<unsigned char> storage(bytes);si.lpAttributeList=reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
-        if(!InitializeProcThreadAttributeList(si.lpAttributeList,1,0,&bytes))return L"无法初始化进程属性";
-        HANDLE inherited[]={childInput.h,childOutput.h,childError.h};
-        if(!UpdateProcThreadAttribute(si.lpAttributeList,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,inherited,sizeof(inherited),nullptr,nullptr)){
-            DeleteProcThreadAttributeList(si.lpAttributeList);return L"无法设置通信句柄";
-        }
-        job.h=CreateJobObjectW(nullptr,nullptr);JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        if(!job.h || !SetInformationJobObject(job.h,JobObjectExtendedLimitInformation,&limits,sizeof(limits))){
-            DeleteProcThreadAttributeList(si.lpAttributeList);return L"无法管理查询进程";
-        }
-        std::wstring command=L"\""+exe.wstring()+L"\" app-server";PROCESS_INFORMATION pi{};
-        BOOL ok=CreateProcessW(exe.c_str(),command.data(),nullptr,nullptr,TRUE,CREATE_NO_WINDOW|CREATE_SUSPENDED|EXTENDED_STARTUPINFO_PRESENT,nullptr,exe.parent_path().c_str(),&si.StartupInfo,&pi);
-        DeleteProcThreadAttributeList(si.lpAttributeList);
-        if(!ok)return L"无法启动 codex.exe";
-        process.h=pi.hProcess;Handle thread;thread.h=pi.hThread;
-        if(!AssignProcessToJobObject(job.h,process.h) || ResumeThread(thread.h)==static_cast<DWORD>(-1))return L"无法运行查询进程";
+        if(Cancelled(cancel))return L"查询已取消";
+        if(auto error=StartCli(exe,L"app-server",nullptr,&input,output,process,job))return error;
         stage=1;deadline=GetTickCount64()+45000;
-        if(!Send("{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"trafficmonitor_codex_quota\",\"version\":\"1.5.3\"}}}\n"))return L"初始化通信失败";
+        if(!Send("{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"trafficmonitor_codex_quota\",\"version\":\"1.8.0\"}}}\n"))return L"初始化通信失败";
         return nullptr;
     }
     std::optional<QueryResult> Receive(const Json& message){
@@ -184,10 +289,10 @@ public:
     ~CodexQuery(){job.close();if(process.h)TerminateProcess(process.h,0);}
     QueryResult Run(HANDLE cancel){
         try{
-            if(agy::Cancelled(cancel))return {};
+            if(Cancelled(cancel))return {};
             if(auto error=Start(cancel))return Fail(error);
             std::string pending;
-            while(!agy::Cancelled(cancel)){
+            while(!Cancelled(cancel)){
                 if(GetTickCount64()>=deadline)return Fail(L"查询超时；请检查网络或 Codex 登录");
                 DWORD available=0;
                 if(!PeekNamedPipe(output.h,nullptr,0,nullptr,&available,nullptr))return Fail(L"Codex 查询进程断开");
@@ -217,9 +322,9 @@ class Plugin:public ITMPlugin {
         Handle cancel;
         QueryResult result;
         ULONGLONG next=0,fetched=0;
-        unsigned interval;
+        unsigned interval,delayMs;
 
-        explicit Poll(unsigned seconds):interval(seconds){}
+        explicit Poll(unsigned seconds):interval(seconds),delayMs(seconds*1000){}
     };
     std::mutex lock;
     Item items[ItemCount]={
@@ -229,8 +334,11 @@ class Plugin:public ITMPlugin {
         {*this,18},{*this,19},{*this,20},{*this,21},{*this,22},{*this,23}
     };
     Poll codexPoll{Refresh()},agyPoll{AgyRefresh()};
-    std::string agyProject;
+    bool agyJitter=AgyJitter();
+    std::mt19937 random{GetTickCount()^GetCurrentProcessId()};
     bool showUsed=ShowUsed(),agyEnabled=AgyEnabled();
+    // TrafficMonitor caches the item pointers once per plugin load.
+    const int registeredItemCount=agyEnabled?ItemCount:ItemsPerView;
     COLORREF textColor=RGB(0,0,0);bool hasColor=false;
 
     static void CALLBACK QueryCodex(PTP_CALLBACK_INSTANCE instance,void* context){
@@ -238,6 +346,10 @@ class Plugin:public ITMPlugin {
     }
     static void CALLBACK QueryAgy(PTP_CALLBACK_INSTANCE instance,void* context){
         static_cast<Plugin*>(context)->RunQuery(instance,true);
+    }
+    void ScheduleNext(Poll& poll){
+        poll.delayMs=PollDelayMs(poll.interval,&poll==&agyPoll && agyJitter,random);
+        poll.next=poll.fetched+poll.delayMs;
     }
     void StartPoll(Poll& poll,PTP_SIMPLE_CALLBACK query,ULONGLONG now){
         if(poll.cancel.h || now<poll.next)return;
@@ -261,38 +373,40 @@ class Plugin:public ITMPlugin {
         QueryResult result{{},QueryState::Error};
         try{
             if(isAgy){
-                const auto seconds=AgyRefresh();
+                unsigned seconds;
                 {
                     std::lock_guard<std::mutex> g(lock);
-                    if(!agy::Cancelled(cancel))poll.interval=seconds;
+                    seconds=AgyRefresh();
+                    if(!Cancelled(cancel)){poll.interval=seconds;agyJitter=AgyJitter();}
                 }
-                result=agy::Query(agyProject,cancel);
+                result=ReadAgyCli(cancel);
+                if(!Cancelled(cancel))Diagnostic("agy_usage",{{"status",result.state==QueryState::Ready?"ready":Utf8(result.message)},{"elapsed_ms",GetTickCount64()-started}});
             }
             else {
                 auto seconds=Refresh();
                 bool used=ShowUsed();
                 {
                     std::lock_guard<std::mutex> g(lock);
-                    if(!agy::Cancelled(cancel)){poll.interval=seconds;showUsed=used;}
+                    if(!Cancelled(cancel)){poll.interval=seconds;showUsed=used;}
                 }
                 result=CodexQuery().Run(cancel);
             }
         }catch(...){
             Diagnostic(isAgy?"agy_query_failed":"query_failed",
-                {{"reason","internal"},{"http_status",0},{"proxy_used",false},{"proxy_source","direct"},
+                {{"reason","internal"},
                     {"elapsed_ms",GetTickCount64()-started}});
         }
         std::lock_guard<std::mutex> g(lock);
-        if(!agy::Cancelled(cancel)){
+        if(!Cancelled(cancel)){
             poll.result=result;
             poll.fetched=GetTickCount64();
-            if(poll.next)poll.next=poll.fetched+static_cast<ULONGLONG>(poll.interval)*1000;
+            if(poll.next)ScheduleNext(poll);
         }
         poll.cancel.close();
     }
     bool Fresh(const Poll& poll)const{
         return poll.result.state==QueryState::Ready &&
-            GetTickCount64()-poll.fetched<=static_cast<ULONGLONG>(poll.interval)*1000+45000;
+            GetTickCount64()-poll.fetched<=poll.delayMs+45000;
     }
     const Window& SelectedWindow(const Poll& poll,QuotaView view,int window,AgyGroup& group)const{
         if(view==QuotaView::Codex)return poll.result.quota.windows[window];
@@ -303,19 +417,21 @@ class Plugin:public ITMPlugin {
         if(&poll==&agyPoll && !agyEnabled)return L"N/A";
         switch(poll.result.state){
         case QueryState::Pending:return L"...";
-        case QueryState::Unavailable:return L"N/A";
+        case QueryState::Unavailable:return &poll==&agyPoll && *poll.result.message?poll.result.message:L"N/A";
         case QueryState::Error:return poll.cancel.h || !poll.next?L"...":L"ERR";
         case QueryState::Ready:break;
         }
         if(!Fresh(poll))return L"STALE";
         if(!w.available)return L"N/A";
+        if(reset && &poll==&agyPoll && !w.reset)return L"—";
         if(reset)return Countdown(w.reset,now,index==1);
         if(w.reset>0 && now>=w.reset)return L"...";
+        if(&poll==&agyPoll)return std::to_wstring(std::lround(showUsed?100-w.remaining:w.remaining))+L"%";
         return Percent(w,showUsed);
     }
 public:
     Plugin(){Diagnostic("plugin_loaded");}
-    IPluginItem* GetItem(int n)override{return n>=0 && n<ItemCount?&items[n]:nullptr;}
+    IPluginItem* GetItem(int n)override{return n>=0 && n<registeredItemCount?&items[n]:nullptr;}
     void DataRequired()override{
         std::lock_guard<std::mutex> g(lock);
         const auto now=GetTickCount64();
@@ -334,7 +450,7 @@ public:
             L"\n"+ValueLocked(poll,selected,window,true,now);
     }
     void OnExtenedInfo(ExtendedInfoIndex index,const wchar_t* data)override{if(index==EI_VALUE_TEXT_COLOR && data){std::lock_guard<std::mutex> g(lock);textColor=wcstoul(data,nullptr,10);hasColor=true;}}
-    const wchar_t* GetInfo(PluginInfoIndex n)override{switch(n){case TMI_NAME:return L"Codex Quota";case TMI_DESCRIPTION:return L"Codex 和 Antigravity 账号额度与重置倒计时";case TMI_AUTHOR:return L"CodexQuota contributors";case TMI_COPYRIGHT:return L"MIT (original code)";case TMI_VERSION:return L"1.5.3";case TMI_URL:return L"https://learn.chatgpt.com/docs/app-server";default:return L"";}}
+    const wchar_t* GetInfo(PluginInfoIndex n)override{switch(n){case TMI_NAME:return L"Codex Quota";case TMI_DESCRIPTION:return L"Codex 和 Antigravity 账号额度与重置倒计时";case TMI_AUTHOR:return L"CodexQuota contributors";case TMI_COPYRIGHT:return L"MIT (original code)";case TMI_VERSION:return L"1.8.0";case TMI_URL:return L"https://learn.chatgpt.com/docs/app-server";default:return L"";}}
     const wchar_t* GetTooltipInfo()override{
         thread_local std::wstring text;std::lock_guard<std::mutex> g(lock);text.clear();
         const auto now=_time64(nullptr);
@@ -373,20 +489,26 @@ public:
             {
                 std::lock_guard<std::mutex> g(lock);
                 codexPoll.next=agyPoll.next=0;
+
             }
             DataRequired();
         }else if(n==1){Diagnostic("log_opened");auto path=DiagnosticPath();if(!path.empty())ShellExecuteW(nullptr,L"open",path.c_str(),nullptr,nullptr,SW_SHOWNORMAL);}
     }
     OptionReturn ShowOptionsDialog(void* parent)override{
-        Options options;options.seconds=Refresh();options.path=ConfigPath();options.showUsed=ShowUsed();options.agyEnabled=AgyEnabled();
+        Options options;
         alignas(DWORD) unsigned char memory[512]{};auto dialog=reinterpret_cast<DLGTEMPLATE*>(memory);
         dialog->style=WS_POPUP|WS_CAPTION|WS_SYSMENU|DS_MODALFRAME|DS_CENTER;dialog->cx=260;dialog->cy=170;
         auto tail=reinterpret_cast<WORD*>(memory+sizeof(DLGTEMPLATE));*tail++=0;*tail++=0;const wchar_t title[]=L"Codex Quota 设置";memcpy(tail,title,sizeof(title));
         DialogBoxIndirectParamW(moduleHandle,dialog,static_cast<HWND>(parent),OptionsProc,reinterpret_cast<LPARAM>(&options));
         if(!options.saved)return OR_OPTION_UNCHANGED;
         std::lock_guard<std::mutex> g(lock);
-        codexPoll.interval=options.seconds;agyPoll.interval=AgyRefresh();showUsed=options.showUsed;agyEnabled=options.agyEnabled;
-        codexPoll.next=agyPoll.next=0;
+        const bool agyTimingChanged=agyPoll.interval!=options.agySeconds || agyJitter!=options.agyJitter;
+        codexPoll.interval=options.seconds;showUsed=options.showUsed;
+        agyPoll.interval=options.agySeconds;agyJitter=options.agyJitter;
+        if(!agyEnabled || !options.agyEnabled)agyPoll.next=0;
+        else if(agyTimingChanged && agyPoll.fetched && agyPoll.next && !agyPoll.cancel.h)ScheduleNext(agyPoll);
+        agyEnabled=options.agyEnabled;
+        codexPoll.next=0;
         if(codexPoll.cancel.h)SetEvent(codexPoll.cancel.h);
         if(!agyEnabled){
             agyPoll.result={};
