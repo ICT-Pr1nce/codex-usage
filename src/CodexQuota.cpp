@@ -9,7 +9,7 @@
 #include "Quota.h"
 #include "Rendering.h"
 #include "Diagnostics.h"
-#include "AgyQuota.h"
+#include <memory>
 #include <shellapi.h>
 namespace fs=std::filesystem;
 static HMODULE moduleHandle;
@@ -21,6 +21,19 @@ struct Handle {
 };
 static std::wstring Env(const wchar_t* key){ wchar_t b[32768]{}; DWORD n=GetEnvironmentVariableW(key,b,32768);return n && n<32768?std::wstring(b,n):L""; }
 static fs::path ModuleDir(){ wchar_t b[32768]{};GetModuleFileNameW(moduleHandle,b,32768);return fs::path(b).parent_path(); }
+static bool Cancelled(HANDLE cancel){return WaitForSingleObject(cancel,0)==WAIT_OBJECT_0;}
+#include "AgyWeb.h"
+static fs::path WebState(){
+    return fs::path(Env(L"LOCALAPPDATA"))/L"TrafficMonitor/AgyWeb";
+}
+static fs::path WebHelper(){return ModuleDir()/L"AgyWebSync.exe";}
+static bool StartWebHelper(const wchar_t* mode,PROCESS_INFORMATION& child,DWORD flags){
+    auto exe=WebHelper();
+    std::wstring command=L"\""+exe.wstring()+L"\" "+mode;
+    STARTUPINFOW startup{};startup.cb=sizeof(startup);
+    return CreateProcessW(exe.c_str(),command.data(),nullptr,nullptr,FALSE,flags,nullptr,
+        exe.parent_path().c_str(),&startup,&child)!=FALSE;
+}
 static fs::path UserConfig(){ return fs::path(Env(L"APPDATA"))/L"TrafficMonitor/CodexQuota.ini"; }
 static fs::path ActiveConfig(){ std::error_code ec;auto p=UserConfig();return fs::is_regular_file(p,ec)?p:ModuleDir()/L"CodexQuota.ini"; }
 static unsigned Refresh(){ return std::clamp(GetPrivateProfileIntW(L"CodexQuota",L"RefreshSeconds",60,ActiveConfig().c_str()),5u,1800u); }
@@ -54,10 +67,10 @@ static INT_PTR CALLBACK OptionsProc(HWND dialog,UINT message,WPARAM wp,LPARAM lp
         SendMessageW(mode,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"剩余量"));
         SendMessageW(mode,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"使用量"));
         SendMessageW(mode,CB_SETCURSEL,o->showUsed?1:0,0);
-        add(L"BUTTON",L"启用 Antigravity (agy) 额度查询",WS_TABSTOP|BS_AUTOCHECKBOX,16,205,440,27,105);
+        add(L"BUTTON",L"启用 agy 网页主动同步（Firefox）",WS_TABSTOP|BS_AUTOCHECKBOX,16,205,440,27,105);
         CheckDlgButton(dialog,105,o->agyEnabled?BST_CHECKED:BST_UNCHECKED);
         add(L"STATIC",L"保存后查询开关立即生效；重启 TrafficMonitor 后更新显示列表。",0,16,236,445,22,0);
-        add(L"STATIC",L"第三方查询可能导致 Antigravity 或 Gemini CLI 服务停用。",0,16,258,445,22,0);
+        add(L"STATIC",L"请从插件菜单打开 Firefox 同步页并保留该标签页。",0,16,258,445,22,0);
         add(L"BUTTON",L"保存",WS_TABSTOP|BS_DEFPUSHBUTTON,256,284,90,30,IDOK);
         add(L"BUTTON",L"取消",WS_TABSTOP,360,284,90,30,IDCANCEL);
         SetFocus(GetDlgItem(dialog,100));return FALSE;
@@ -134,7 +147,7 @@ class CodexQuery {
         queryStarted=GetTickCount64();
         Diagnostic("query_start",{{"http_proxy_present",!Env(L"HTTP_PROXY").empty()},{"https_proxy_present",!Env(L"HTTPS_PROXY").empty()},{"all_proxy_present",!Env(L"ALL_PROXY").empty()},{"custom_codex_home",!Env(L"CODEX_HOME").empty()}});
         auto exe=FindCodex();if(exe.empty())return L"找不到 codex.exe；请在插件选项中设置程序路径";
-        if(agy::Cancelled(cancel))return L"查询已取消";
+        if(Cancelled(cancel))return L"查询已取消";
         SECURITY_ATTRIBUTES sa{sizeof(sa),nullptr,TRUE};Handle childInput,childOutput,childError;
         if(!CreatePipe(&childInput.h,&input.h,&sa,0) || !CreatePipe(&output.h,&childOutput.h,&sa,0))return L"无法创建通信管道";
         SetHandleInformation(input.h,HANDLE_FLAG_INHERIT,0);SetHandleInformation(output.h,HANDLE_FLAG_INHERIT,0);
@@ -159,7 +172,7 @@ class CodexQuery {
         process.h=pi.hProcess;Handle thread;thread.h=pi.hThread;
         if(!AssignProcessToJobObject(job.h,process.h) || ResumeThread(thread.h)==static_cast<DWORD>(-1))return L"无法运行查询进程";
         stage=1;deadline=GetTickCount64()+45000;
-        if(!Send("{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"trafficmonitor_codex_quota\",\"version\":\"1.5.5\"}}}\n"))return L"初始化通信失败";
+        if(!Send("{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"trafficmonitor_codex_quota\",\"version\":\"1.6.2\"}}}\n"))return L"初始化通信失败";
         return nullptr;
     }
     std::optional<QueryResult> Receive(const Json& message){
@@ -186,10 +199,10 @@ public:
     ~CodexQuery(){job.close();if(process.h)TerminateProcess(process.h,0);}
     QueryResult Run(HANDLE cancel){
         try{
-            if(agy::Cancelled(cancel))return {};
+            if(Cancelled(cancel))return {};
             if(auto error=Start(cancel))return Fail(error);
             std::string pending;
-            while(!agy::Cancelled(cancel)){
+            while(!Cancelled(cancel)){
                 if(GetTickCount64()>=deadline)return Fail(L"查询超时；请检查网络或 Codex 登录");
                 DWORD available=0;
                 if(!PeekNamedPipe(output.h,nullptr,0,nullptr,&available,nullptr))return Fail(L"Codex 查询进程断开");
@@ -230,8 +243,33 @@ class Plugin:public ITMPlugin {
         {*this,12},{*this,13},{*this,14},{*this,15},{*this,16},{*this,17},
         {*this,18},{*this,19},{*this,20},{*this,21},{*this,22},{*this,23}
     };
-    Poll codexPoll{Refresh()},agyPoll{AgyRefresh()};
-    std::string agyProject;
+    Poll codexPoll{Refresh()},agyPoll{2};
+    Handle webJob,webProcess;
+    unsigned webInterval=0;
+    ULONGLONG webRetry=0;
+    void StopWeb(){
+        webJob.close();webProcess.close();webRetry=0;
+    }
+    bool EnsureWeb(unsigned seconds){
+        if(webProcess.h && webInterval==seconds && WaitForSingleObject(webProcess.h,0)==WAIT_TIMEOUT)return true;
+        if(GetTickCount64()<webRetry)return false;
+        StopWeb();
+        webRetry=GetTickCount64()+10000;
+        webJob.h=CreateJobObjectW(nullptr,nullptr);
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+        limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if(!webJob.h || !SetInformationJobObject(webJob.h,JobObjectExtendedLimitInformation,&limits,sizeof(limits)))return false;
+        PROCESS_INFORMATION child{};
+        auto args=L"serve "+std::to_wstring(seconds);
+        if(!StartWebHelper(args.c_str(),child,CREATE_NO_WINDOW|CREATE_SUSPENDED))return false;
+        webProcess.h=child.hProcess;
+        Handle thread;thread.h=child.hThread;
+        if(!AssignProcessToJobObject(webJob.h,webProcess.h) || ResumeThread(thread.h)==static_cast<DWORD>(-1)){
+            TerminateProcess(webProcess.h,1);return false;
+        }
+        webInterval=seconds;
+        return true;
+    }
     bool showUsed=ShowUsed(),agyEnabled=AgyEnabled();
     // TrafficMonitor caches the item pointers once per plugin load.
     const int registeredItemCount=agyEnabled?ItemCount:ItemsPerView;
@@ -266,18 +304,19 @@ class Plugin:public ITMPlugin {
         try{
             if(isAgy){
                 const auto seconds=AgyRefresh();
+                bool running;
                 {
                     std::lock_guard<std::mutex> g(lock);
-                    if(!agy::Cancelled(cancel))poll.interval=seconds;
+                    running=agyEnabled && !Cancelled(cancel) && EnsureWeb(seconds);
                 }
-                result=agy::Query(agyProject,cancel);
+                result=running ? ReadWebSnapshot(WebState()/L"usage.json",_time64(nullptr),seconds) : WebFailure(L"HELPER");
             }
             else {
                 auto seconds=Refresh();
                 bool used=ShowUsed();
                 {
                     std::lock_guard<std::mutex> g(lock);
-                    if(!agy::Cancelled(cancel)){poll.interval=seconds;showUsed=used;}
+                    if(!Cancelled(cancel)){poll.interval=seconds;showUsed=used;}
                 }
                 result=CodexQuery().Run(cancel);
             }
@@ -287,7 +326,7 @@ class Plugin:public ITMPlugin {
                     {"elapsed_ms",GetTickCount64()-started}});
         }
         std::lock_guard<std::mutex> g(lock);
-        if(!agy::Cancelled(cancel)){
+        if(!Cancelled(cancel)){
             poll.result=result;
             poll.fetched=GetTickCount64();
             if(poll.next)poll.next=poll.fetched+static_cast<ULONGLONG>(poll.interval)*1000;
@@ -307,7 +346,7 @@ class Plugin:public ITMPlugin {
         if(&poll==&agyPoll && !agyEnabled)return L"N/A";
         switch(poll.result.state){
         case QueryState::Pending:return L"...";
-        case QueryState::Unavailable:return L"N/A";
+        case QueryState::Unavailable:return &poll==&agyPoll && *poll.result.message?poll.result.message:L"N/A";
         case QueryState::Error:return poll.cancel.h || !poll.next?L"...":L"ERR";
         case QueryState::Ready:break;
         }
@@ -338,7 +377,7 @@ public:
             L"\n"+ValueLocked(poll,selected,window,true,now);
     }
     void OnExtenedInfo(ExtendedInfoIndex index,const wchar_t* data)override{if(index==EI_VALUE_TEXT_COLOR && data){std::lock_guard<std::mutex> g(lock);textColor=wcstoul(data,nullptr,10);hasColor=true;}}
-    const wchar_t* GetInfo(PluginInfoIndex n)override{switch(n){case TMI_NAME:return L"Codex Quota";case TMI_DESCRIPTION:return L"Codex 和 Antigravity 账号额度与重置倒计时";case TMI_AUTHOR:return L"CodexQuota contributors";case TMI_COPYRIGHT:return L"MIT (original code)";case TMI_VERSION:return L"1.5.5";case TMI_URL:return L"https://learn.chatgpt.com/docs/app-server";default:return L"";}}
+    const wchar_t* GetInfo(PluginInfoIndex n)override{switch(n){case TMI_NAME:return L"Codex Quota";case TMI_DESCRIPTION:return L"Codex 和 Antigravity 账号额度与重置倒计时";case TMI_AUTHOR:return L"CodexQuota contributors";case TMI_COPYRIGHT:return L"MIT (original code)";case TMI_VERSION:return L"1.6.2";case TMI_URL:return L"https://learn.chatgpt.com/docs/app-server";default:return L"";}}
     const wchar_t* GetTooltipInfo()override{
         thread_local std::wstring text;std::lock_guard<std::mutex> g(lock);text.clear();
         const auto now=_time64(nullptr);
@@ -352,6 +391,8 @@ public:
         if(agyEnabled){
             append(agyPoll,agyPoll.result.agy.gemini,L"agy Gemini ");
             append(agyPoll,agyPoll.result.agy.claudeGpt,L"agy Claude/GPT ");
+            if(agyPoll.result.state==QueryState::Unavailable)
+                text+=L"\n从插件菜单打开 Firefox 同步页，查看连接状态或重试。";
         }
         return text.c_str();
     }
@@ -370,15 +411,28 @@ public:
         frame.normalText=hasColor?textColor:dark?RGB(240,240,240):RGB(20,20,20);
         return frame;
     }
-    int GetCommandCount()override{return 2;}
-    const wchar_t* GetCommandName(int n)override{return n==0?L"立即刷新额度":n==1?L"打开诊断日志":nullptr;}
+    int GetCommandCount()override{return 3;}
+    const wchar_t* GetCommandName(int n)override{return n==0?L"立即刷新额度":n==1?L"打开诊断日志":n==2?L"打开 agy 网页同步（Firefox）":nullptr;}
     void OnPluginCommand(int n,void*,void*)override{
         if(n==0){
             {
                 std::lock_guard<std::mutex> g(lock);
                 codexPoll.next=agyPoll.next=0;
+                if(agyEnabled){
+                    Handle refresh;refresh.h=OpenEventW(EVENT_MODIFY_STATE,FALSE,L"Local\\TrafficMonitorAgyWebRefresh");
+                    if(refresh.h)SetEvent(refresh.h);
+                }
             }
             DataRequired();
+        }else if(n==2){
+            std::lock_guard<std::mutex> g(lock);
+            if(!agyEnabled){
+                MessageBoxW(nullptr,L"请先在插件设置中启用 agy 网页主动同步。",L"agy 网页同步",MB_OK);return;
+            }
+            PROCESS_INFORMATION child{};
+            if(EnsureWeb(AgyRefresh()) && StartWebHelper(L"open",child,CREATE_NO_WINDOW)){
+                CloseHandle(child.hProcess);CloseHandle(child.hThread);
+            }else MessageBoxW(nullptr,L"请检查 plugins 目录中的 AgyWebSync.exe 和 Firefox 安装。",L"agy 网页同步",MB_OK|MB_ICONERROR);
         }else if(n==1){Diagnostic("log_opened");auto path=DiagnosticPath();if(!path.empty())ShellExecuteW(nullptr,L"open",path.c_str(),nullptr,nullptr,SW_SHOWNORMAL);}
     }
     OptionReturn ShowOptionsDialog(void* parent)override{
@@ -389,10 +443,11 @@ public:
         DialogBoxIndirectParamW(moduleHandle,dialog,static_cast<HWND>(parent),OptionsProc,reinterpret_cast<LPARAM>(&options));
         if(!options.saved)return OR_OPTION_UNCHANGED;
         std::lock_guard<std::mutex> g(lock);
-        codexPoll.interval=options.seconds;agyPoll.interval=AgyRefresh();showUsed=options.showUsed;agyEnabled=options.agyEnabled;
+        codexPoll.interval=options.seconds;showUsed=options.showUsed;agyEnabled=options.agyEnabled;
         codexPoll.next=agyPoll.next=0;
         if(codexPoll.cancel.h)SetEvent(codexPoll.cancel.h);
         if(!agyEnabled){
+            StopWeb();
             agyPoll.result={};
             if(agyPoll.cancel.h)SetEvent(agyPoll.cancel.h);
         }

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>agy 额度同步 · TrafficMonitor</title>
+<style>body{font:16px/1.65 system-ui;margin:4rem auto;max-width:40rem;padding:0 1rem;color-scheme:light dark}h1{font-size:1.6rem}a,button{margin-right:1em}#status{font-weight:600}</style>
+<h1>agy 额度同步</h1>
+<p id="status" role="status">等待浏览器脚本。首次安装后请刷新本页。</p>
+<p>请让本页保持为独立窗口当前选中的标签页。同步时，本页会打开官网的 View Usage，读完自动返回。你可以继续在其他窗口工作。</p>
+<p><a href="quota.user.js" target="_blank" rel="noreferrer">安装同步脚本</a><a href="https://antigravity.google.com/u/0/remote" target="_blank" rel="noreferrer">打开官网或登录</a><button id="retry" disabled>立即重试</button></p>
+<p>安装脚本需要 <a href="https://addons.mozilla.org/firefox/addon/tampermonkey/" target="_blank" rel="noreferrer">Tampermonkey</a>。已有扩展可直接安装脚本。</p>
+<small id="feedback" role="status"></small>
+<script>
+const feedback=document.getElementById("feedback");
+document.getElementById("retry").addEventListener("click",()=>{feedback.textContent="已请求立即重试…";});
+async function report(){
+  try{
+    const r=await fetch("status",{method:"POST",headers:{"X-Quota-Control":"1"},credentials:"omit"});
+    if(!r.ok)return;
+    const s=await r.json();
+    if(s.pending) feedback.textContent="官网查询进行中…";
+    else if(s.status==="ready" && s.lastResult>=0){
+      const at=new Date(Date.now()-s.now+s.lastResult);
+      feedback.textContent="最近成功同步 "+at.toLocaleTimeString();
+    }else if(s.status==="PAGE" || s.status==="CHECK")feedback.textContent="";
+  }catch{}
+}
+setInterval(report,2000);
+</script>
+</html>

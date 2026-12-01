@@ -1,10 +1,10 @@
-# Codex Quota 1.5.5
+# Codex Quota 1.6.2
 
 TrafficMonitor 原生插件，显示已登录的 Codex 和 Antigravity (agy) 账号的真实额度。Codex 额度仍通过本地 app-server 读取。
 
 ## 安装
 
-退出 TrafficMonitor，将对应架构的 `bin/x86/CodexQuota.dll` 或 `bin/x64/CodexQuota.dll` 复制到 TrafficMonitor 的 plugins 文件夹，再启动。
+退出 TrafficMonitor，将对应架构的 `bin/x86/CodexQuota.dll` 或 `bin/x64/CodexQuota.dll` 复制到 TrafficMonitor 的 plugins 文件夹。使用 agy 时，再把同一架构目录里的 AgyWebSync.exe 放在 DLL 旁边，然后启动 TrafficMonitor。
 本机 TrafficMonitor 1.86 是 32 位，使用 x86 DLL。插件运行不需要 Visual Studio 或额外 C++ 运行库。
 Codex 查询需要可运行且已使用 ChatGPT 账号登录的原生 codex.exe。插件可以自动检测，也可以在选项中指定路径。
 
@@ -25,27 +25,26 @@ Codex 查询间隔可选 5–1800 秒或 1–30 分钟，默认 60 秒。agy 通
 
 ## Antigravity (agy)
 
-个人订阅用户请注意：此功能读取本机 Antigravity OAuth 令牌并直接调用内部额度接口。Google 开发者论坛对这种只读查询的答复指出，它可能导致 Antigravity 或 Gemini CLI 服务被停用。可在插件选项中取消“启用 Antigravity (agy) 额度查询”，并在官方客户端查看额度。[Antigravity 条款第 6 条](https://antigravity.google/terms) · [只读额度查询问答](https://discuss.ai.google.dev/t/203779/2)
+1. 在插件选项勾选「启用 agy 网页主动同步（Firefox）」。在插件菜单点「打开 agy 网页同步（Firefox）」。它会使用 Firefox 的日常配置新建一个独立窗口。
+2. 首次在同步页点「安装同步脚本」，在 Tampermonkey 中确认，然后返回同步页刷新。需要登录时用「打开官网或登录」选择 Google 账号。已有的第一个 Google 会话（官网路径 `/u/0/remote`）可以直接使用。
+3. 保留独立窗口，让同步页保持为该窗口当前选中的标签页。每到查询时间，当前页进入官网的模型选择菜单和 View Usage，读取 Gemini 与 Claude/GPT 各自的 5h 和周额度，再自动返回同步页。可以继续使用其他窗口。当 Firefox 将同步页标记为隐藏（例如切换标签或最小化窗口）时，新查询等待页面恢复可见。普通官网标签页可关闭。浏览器退出或同步页关闭后，可用插件菜单重新打开。
+4. `TAB` 表示等待同步页连接。`LOGIN` 表示需要登录。`PAGE` 表示未读到完整面板。`CHECK` 表示后台页未及时返回。登录或修复页面问题后，可在同步页点「立即重试」。
 
-在 agy 中完成登录后，插件会在每次查询时从当前用户的 Windows 凭据管理器读取 `gemini:antigravity`。访问令牌过期时，插件调用已安装的 agy models，再读取当前会话。刷新登录时会读取 Windows 系统代理，为 agy 子进程设置 HTTPS_PROXY，并对需要直连的登录或模型主机设置 NO_PROXY。没有系统代理规则时继承启动环境。如果 PAC 为两个主机指定不同的代理地址，CLI 的单个 HTTPS_PROXY 优先采用登录主机的代理。插件启动 agy 时在子进程中设置 `AGY_CLI_DISABLE_AUTO_UPDATE=true`，避免后台更新检查弹出终端窗口。手动启动 agy 时沿用用户的更新设置。未找到登录时显示 `N/A`。
+agy 同步默认关闭，默认间隔 5 分钟。设置在 `AgyEnabled` 和 `AgyRefreshSeconds` 中。开关立即控制查询，重启 TrafficMonitor 后更新显示列表。开启后可选 18 个 agy 项，关闭后仅列出 6 个 Codex 项。
 
-agy 配额请求使用 `daily-cloudcode-pa.googleapis.com`。插件加载后首次查询时通过 `loadCodeAssist` 获取项目 ID，缺省为 `aicode-consumers`。使用 agy CLI 格式的 User-Agent 查询分组和模型配额。Gemini 周额度取自普通 Gemini 周窗口，独立的 Argon 周窗口单独过滤。“使用较多”项分别比较两个分组的 5h 和周额度，显示相应窗口剩余量更低的分组。剩余量相同时优先显示 Gemini。Gemini 周额度在服务器未返回该窗口时显示 `N/A`。
-
-插件首次查询时通过 `agy --version` 获取已安装版本并缓存 User-Agent，读取失败时使用 1.5.20。agy HTTPS 请求使用 WinHTTP，按目标 URL 查询当前用户的系统代理设置。优先尝试自动配置脚本或自动检测，失败时使用系统手动代理及其绕过规则。未设置系统代理时按顺序尝试 `HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY`，均未设置时直连。额度查询由插件发起。
-
-“启用 Antigravity (agy) 额度查询”默认关闭（`AgyEnabled=0`），已有配置保留保存的开关值。保存后立即开始或停止 agy 轮询。完全退出并重新启动 TrafficMonitor 后，“显示设置”才会更新：关闭时插件仅列出 6 个 Codex 项，开启时另列出 18 个 agy 项。
+Google 登录和联网由 Firefox 与官网处理。同步脚本只在同步任务打开的官网页操作模型菜单。同步服务绑定本机 `127.0.0.1:39267`，读取结果保存到 `%LOCALAPPDATA%/TrafficMonitor/AgyWeb/usage.json`。其中的百分比来自页面，倒计时按官网显示精度换算，页面省略重置时间时显示 N/A。同步服务在停用 agy 或 TrafficMonitor 退出时结束。
 
 ## 诊断日志
 
 插件菜单可打开 `%LOCALAPPDATA%/TrafficMonitor/CodexQuota.log`。
-日志记录查询阶段、耗时和错误类别。agy 日志另含 HTTP 状态和代理来源类别。日志不记录令牌、账号标识、原始响应或代理地址。
+日志记录 Codex 查询阶段、耗时和错误类别。agy 网页同步状态可在同步页和本地 usage.json 查看。
 超过约 1 MiB 轮换为 `.log.1`，最多保留当前文件和一份备份。
 
 ## 构建
 
 运行 `build.cmd`。需要 MSVC x86/x64 C++ Build Tools 和 Windows SDK；可用 VSROOT 指定安装位置，默认通过 vswhere 检测；本项目也会优先使用 `.tools/msvc/setup_x86.bat` 和 `setup_x64.bat`，或使用 PORTABLE_MSVC 指定的便携工具链。
-脚本构建两种架构并运行额度解析、插件加载和卸载、十二项接口、倒计时、阈值和 GDI 像素测试。自动测试使用模拟 Codex app-server，不访问网络或 Windows 凭据。
-源码位于项目根目录 src；历史版本文件夹和 zip 保留为旧交付存档，不进入 Git。
+脚本构建两种架构并运行额度解析、插件加载和卸载、显示项接口、倒计时、阈值和 GDI 像素测试。自动测试使用模拟 Codex app-server，不访问网络或 Windows 凭据。
+原生源码在 src，Firefox 同步源码在 websync。运行 python websync/test_firefox.py 可测试本地模拟页面与同步服务的完整数据传递。历史版本文件夹和 zip 保留为旧交付存档，不进入 Git。
 Git 的 v1.0.0–v1.2.1 标签对应按已有源码快照恢复的四批提交；提交时间为本次归档时间。
 
 ## 许可
