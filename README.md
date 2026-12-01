@@ -1,4 +1,4 @@
-# Codex Quota 1.5.4
+# Codex Quota 1.5.5
 
 TrafficMonitor 原生插件，显示已登录的 Codex 和 Antigravity (agy) 账号的真实额度。Codex 额度仍通过本地 app-server 读取。
 
@@ -31,9 +31,9 @@ Codex 查询间隔可选 5–1800 秒或 1–30 分钟，默认 60 秒。agy 通
 
 agy 配额请求使用 `daily-cloudcode-pa.googleapis.com`。插件加载后首次查询时通过 `loadCodeAssist` 获取项目 ID，缺省为 `aicode-consumers`。使用 agy CLI 格式的 User-Agent 查询分组和模型配额。Gemini 周额度取自普通 Gemini 周窗口，独立的 Argon 周窗口单独过滤。“使用较多”项分别比较两个分组的 5h 和周额度，显示相应窗口剩余量更低的分组。剩余量相同时优先显示 Gemini。Gemini 周额度在服务器未返回该窗口时显示 `N/A`。
 
-插件首次查询时通过 `agy --version` 获取已安装版本并缓存 User-Agent，读取失败时使用 1.5.40。agy HTTPS 请求使用 WinHTTP，按目标 URL 查询当前用户的系统代理设置。优先尝试自动配置脚本或自动检测，失败时使用系统手动代理及其绕过规则。未设置系统代理时按顺序尝试 `HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY`，均未设置时直连。额度查询由插件发起。
+插件首次查询时通过 `agy --version` 获取已安装版本并缓存 User-Agent，读取失败时使用 1.5.20。agy HTTPS 请求使用 WinHTTP，按目标 URL 查询当前用户的系统代理设置。优先尝试自动配置脚本或自动检测，失败时使用系统手动代理及其绕过规则。未设置系统代理时按顺序尝试 `HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY`，均未设置时直连。额度查询由插件发起。
 
-“启用 Antigravity (agy) 额度查询”默认勾选，对应 `AgyEnabled=1`。取消勾选会停止 agy 查询。
+“启用 Antigravity (agy) 额度查询”默认关闭（`AgyEnabled=0`），已有配置保留保存的开关值。保存后立即开始或停止 agy 轮询。完全退出并重新启动 TrafficMonitor 后，“显示设置”才会更新：关闭时插件仅列出 6 个 Codex 项，开启时另列出 18 个 agy 项。
 
 ## 诊断日志
 

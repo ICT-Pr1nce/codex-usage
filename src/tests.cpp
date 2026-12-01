@@ -20,6 +20,7 @@ static void Render(ITMPlugin* p,const wchar_t* file){
     p->GetItem(4)->DrawItem(dc,18,100,240,54,false);p->GetItem(5)->DrawItem(dc,300,100,240,54,false);
     // Ensure every block paints ink on both rows and stays inside its assigned rectangle.
     for(int n:{4,5,10,11,16,17,22,23})for(int height:{18,28,40,60}){
+        if(!p->GetItem(n))continue;
         FillRect(dc,&all,static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
         p->GetItem(n)->DrawItem(dc,10,10,200,height,true);GdiFlush();auto pixels=static_cast<unsigned*>(bits);bool top=false,bottom=false;
         for(int yy=0;yy<h;++yy)for(int xx=0;xx<w;++xx)if((pixels[yy*w+xx]&0xffffff)!=0){assert(xx>=10 && xx<210 && yy>=10 && yy<10+height);if(yy<10+height/2)top=true;else bottom=true;}
@@ -33,11 +34,12 @@ static void Render(ITMPlugin* p,const wchar_t* file){
 }
 static HWND OwnWindow(const wchar_t* title){struct S{const wchar_t* t;HWND h;}s{title,nullptr};EnumWindows([](HWND h,LPARAM data)->BOOL{auto& s=*reinterpret_cast<S*>(data);DWORD pid=0;GetWindowThreadProcessId(h,&pid);wchar_t b[128]{};GetWindowTextW(h,b,128);if(pid==GetCurrentProcessId() && std::wstring(b)==s.t){s.h=h;return FALSE;}return TRUE;},reinterpret_cast<LPARAM>(&s));return s.h;}
 static void Settings(ITMPlugin* p){
+    auto registeredAgy=p->GetItem(6);
     for(int test=0;test<4;++test){
         std::thread driver([&]{HWND dialog=nullptr;for(int i=0;i<200 && !dialog;++i){dialog=OwnWindow(L"Codex Quota 设置");Sleep(25);}if(!dialog)ExitProcess(20);ShowWindow(dialog,SW_HIDE);
             RECT area{};GetClientRect(dialog,&area);for(int id:{100,101,102,104,105,IDOK,IDCANCEL}){auto child=GetDlgItem(dialog,id);RECT r{};GetWindowRect(child,&r);MapWindowPoints(nullptr,dialog,reinterpret_cast<POINT*>(&r),2);assert(child && r.right<=area.right && r.bottom<=area.bottom);}
             bool mins=test%2;SendDlgItemMessageW(dialog,104,CB_SETCURSEL,mins?1:0,0);SendDlgItemMessageW(dialog,101,CB_SETCURSEL,mins?1:0,0);
-            if(test==0)assert(IsDlgButtonChecked(dialog,105)==BST_CHECKED);
+            if(test==0)assert((IsDlgButtonChecked(dialog,105)==BST_CHECKED)==(registeredAgy!=nullptr));
             CheckDlgButton(dialog,105,mins?BST_CHECKED:BST_UNCHECKED);
             if(test>=2){SetDlgItemTextW(dialog,100,mins?L"31":L"4");PostMessageW(dialog,WM_COMMAND,IDOK,0);HWND warning=nullptr;for(int i=0;i<200 && !warning;++i){warning=OwnWindow(L"查询间隔");Sleep(25);}if(!warning)ExitProcess(21);PostMessageW(warning,WM_CLOSE,0,0);for(int i=0;i<200 && IsWindow(warning);++i)Sleep(25);if(IsWindow(warning))ExitProcess(22);}
             SetDlgItemTextW(dialog,100,mins?L"30":L"5");PostMessageW(dialog,WM_COMMAND,IDOK,0);
@@ -49,7 +51,8 @@ static void Settings(ITMPlugin* p){
         assert(std::count(tooltip.begin(),tooltip.end(),L'\n')==(test%2?5:1));
         if(test%2)assert(tooltip.substr(tooltip.find(L"\nagy Gemini 5h:"))==
             L"\nagy Gemini 5h: ...\nagy Gemini week: ...\nagy Claude/GPT 5h: ...\nagy Claude/GPT week: ...");
-        if(test%2==0)assert(std::wstring(p->GetItem(6)->GetItemValueText())==L"N/A");
+        assert(p->GetItem(6)==registeredAgy);
+        if(test%2==0 && registeredAgy)assert(std::wstring(registeredAgy->GetItemValueText())==L"N/A");
     }
     std::cout<<"PASS settings: seconds/minutes, range, layout, agy checkbox and persistence\n";
 }
@@ -210,7 +213,7 @@ static void TestPoll(ITMPlugin* plugin){
         Sleep(25);
     }
     assert(ready && std::wstring(plugin->GetItem(1)->GetItemValueText())==L"76%");
-    assert(std::wstring(plugin->GetItem(6)->GetItemValueText())==L"N/A");
+    assert(!plugin->GetItem(6));
     assert(std::wstring(plugin->GetItem(2)->GetItemValueText())==L"4h 30m");
     assert(std::wstring(plugin->GetItem(3)->GetItemValueText())==L"1d 21h");
     assert(std::wstring(plugin->GetItem(4)->GetItemValueText())==L"5h: 88%\n4h 30m");
@@ -218,6 +221,25 @@ static void TestPoll(ITMPlugin* plugin){
     const std::wstring tooltip=plugin->GetTooltipInfo();
     assert(tooltip==L"codex 5h: 88% (resets in 4h 30m)\ncodex week: 76% (resets in 1d 21h)");
     plugin->OnPluginCommand(0,nullptr,nullptr);
+}
+
+static void CheckRegisteredItems(ITMPlugin* p,int count){
+    const wchar_t* names[]={L"5h额度",L"周额度",L"5h刷新时间",L"周额度刷新时间",L"5h两行块",L"周额度两行块"};
+    const wchar_t* ids[]={L"quota_5h_remaining",L"quota_week_remaining",L"quota_5h_reset",L"quota_week_reset",L"quota_5h_block",L"quota_week_block"};
+    const wchar_t* labels[]={L"5h: ",L"week: ",L"",L"",L"",L""};
+    const wchar_t* samples[]={L"100%",L"100%",L"4h 59m",L"99d 23h",L"week: 100%",L"week: 100%"};
+    const wchar_t* prefixes[]={L"",L"agy 使用较多 ",L"agy Gemini ",L"agy Claude/GPT "};
+    const wchar_t* idPrefixes[]={L"codex_",L"agy_",L"agy_gemini_",L"agy_claude_gpt_"};
+    for(int n=0;n<count;++n){
+        auto item=p->GetItem(n);const int kind=n%6;const int view=n/6;
+        assert(item && item->GetItemName()==std::wstring(prefixes[view])+names[kind]);
+        assert(item->GetItemId()==std::wstring(idPrefixes[view])+ids[kind]);
+        assert(item->GetItemLableText()==std::wstring(labels[kind]));
+        assert(item->GetItemValueSampleText()==std::wstring(samples[kind]));
+        if(kind==2 || kind==3)assert(item->GetItemWidth()<p->GetItem(0)->GetItemWidth());
+        assert(item->IsCustomDraw() && item->IsDoubleLineExclusive()==(kind>=4));
+    }
+    assert(!p->GetItem(count));
 }
 
 int wmain(int argc,wchar_t** argv){
@@ -262,22 +284,10 @@ int wmain(int argc,wchar_t** argv){
         assert(argc==4);SetEnvironmentVariableW(L"APPDATA",argv[3]);SetEnvironmentVariableW(L"LOCALAPPDATA",argv[3]);
     }
     auto dll=LoadLibraryW(argv[1]);if(!dll){std::cerr<<"LoadLibrary failed "<<GetLastError()<<std::endl;return 3;}auto entry=reinterpret_cast<ITMPlugin*(*)()>(GetProcAddress(dll,"TMPluginGetInstance"));assert(entry);auto p=entry();assert(p==entry() && !p->GetItem(-1) && !p->GetItem(24));
-    const wchar_t* names[]={L"5h额度",L"周额度",L"5h刷新时间",L"周额度刷新时间",L"5h两行块",L"周额度两行块"};
-    const wchar_t* ids[]={L"quota_5h_remaining",L"quota_week_remaining",L"quota_5h_reset",L"quota_week_reset",L"quota_5h_block",L"quota_week_block"};
-    const wchar_t* labels[]={L"5h: ",L"week: ",L"",L"",L"",L""};
-    const wchar_t* samples[]={L"100%",L"100%",L"4h 59m",L"99d 23h",L"week: 100%",L"week: 100%"};
-    const wchar_t* prefixes[]={L"",L"agy 使用较多 ",L"agy Gemini ",L"agy Claude/GPT "};
-    const wchar_t* idPrefixes[]={L"codex_",L"agy_",L"agy_gemini_",L"agy_claude_gpt_"};
-    for(int n=0;n<24;++n){
-        auto item=p->GetItem(n);const int kind=n%6;const int view=n/6;
-        assert(item && item->GetItemName()==std::wstring(prefixes[view])+names[kind]);
-        assert(item->GetItemId()==std::wstring(idPrefixes[view])+ids[kind]);
-        assert(item->GetItemLableText()==std::wstring(labels[kind]));
-        assert(item->GetItemValueSampleText()==std::wstring(samples[kind]));
-        if(kind==2 || kind==3)assert(item->GetItemWidth()<p->GetItem(0)->GetItemWidth());
-        assert(item->IsCustomDraw() && item->IsDoubleLineExclusive()==(kind>=4));
-    }
-    assert(std::wstring(p->GetInfo(ITMPlugin::TMI_VERSION))==L"1.5.4");
+    int registeredCount=p->GetItem(6)?ItemCount:ItemsPerView;
+    if(argc==2)assert(registeredCount==ItemsPerView);
+    CheckRegisteredItems(p,registeredCount);
+    assert(std::wstring(p->GetInfo(ITMPlugin::TMI_VERSION))==L"1.5.5");
     assert(std::wstring(p->GetCommandName(0))==L"立即刷新额度");
     if(argc>2 && std::wstring(argv[2])==L"--settings")Settings(p);
     else if(argc>2 && (std::wstring(argv[2])==L"--live" || std::wstring(argv[2])==L"--live-switch")){
@@ -307,6 +317,18 @@ int wmain(int argc,wchar_t** argv){
             if(line.find("query_success")!=std::string::npos)queried=true;
         }
         assert(queried);
+        // Re-enumerate after a fresh load, as the host does on restart.
+        auto config=profile.directory/L"TrafficMonitor/CodexQuota.ini";
+        for(const wchar_t* setting:{L"1",static_cast<const wchar_t*>(nullptr)}){
+            assert(WritePrivateProfileStringW(L"CodexQuota",L"AgyEnabled",setting,config.c_str()));
+            dll=LoadLibraryW(argv[1]);assert(dll);
+            entry=reinterpret_cast<ITMPlugin*(*)()>(GetProcAddress(dll,"TMPluginGetInstance"));assert(entry);
+            p=entry();
+            CheckRegisteredItems(p,setting?ItemCount:ItemsPerView);
+            if(setting)Render(p,nullptr);
+            assert(FreeLibrary(dll));
+        }
+        std::cout<<"PASS: registered 6 items when disabled or unset, 24 when enabled\n";
         std::cout<<"PASS: offline Codex RPC worker, agy disabled, unload during a poll\n";
     }
     return 0;

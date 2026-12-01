@@ -30,8 +30,8 @@ static unsigned AgyRefresh(){
 }
 static std::wstring ConfigPath(){ wchar_t p[32768]{};GetPrivateProfileStringW(L"CodexQuota",L"CodexPath",L"",p,32768,ActiveConfig().c_str());return p; }
 static bool ShowUsed(){return GetPrivateProfileIntW(L"CodexQuota",L"ShowUsed",0,ActiveConfig().c_str())!=0;}
-static bool AgyEnabled(){return GetPrivateProfileIntW(L"CodexQuota",L"AgyEnabled",1,ActiveConfig().c_str())!=0;}
-struct Options { unsigned seconds=60;std::wstring path;bool saved=false;bool showUsed=false;bool agyEnabled=true; };
+static bool AgyEnabled(){return GetPrivateProfileIntW(L"CodexQuota",L"AgyEnabled",0,ActiveConfig().c_str())!=0;}
+struct Options { unsigned seconds=60;std::wstring path;bool saved=false;bool showUsed=false;bool agyEnabled=false; };
 static INT_PTR CALLBACK OptionsProc(HWND dialog,UINT message,WPARAM wp,LPARAM lp){
     auto o=reinterpret_cast<Options*>(GetWindowLongPtrW(dialog,DWLP_USER));
     if(message==WM_INITDIALOG){
@@ -56,6 +56,8 @@ static INT_PTR CALLBACK OptionsProc(HWND dialog,UINT message,WPARAM wp,LPARAM lp
         SendMessageW(mode,CB_SETCURSEL,o->showUsed?1:0,0);
         add(L"BUTTON",L"启用 Antigravity (agy) 额度查询",WS_TABSTOP|BS_AUTOCHECKBOX,16,205,440,27,105);
         CheckDlgButton(dialog,105,o->agyEnabled?BST_CHECKED:BST_UNCHECKED);
+        add(L"STATIC",L"保存后查询开关立即生效；重启 TrafficMonitor 后更新显示列表。",0,16,236,445,22,0);
+        add(L"STATIC",L"第三方查询可能导致 Antigravity 或 Gemini CLI 服务停用。",0,16,258,445,22,0);
         add(L"BUTTON",L"保存",WS_TABSTOP|BS_DEFPUSHBUTTON,256,284,90,30,IDOK);
         add(L"BUTTON",L"取消",WS_TABSTOP,360,284,90,30,IDCANCEL);
         SetFocus(GetDlgItem(dialog,100));return FALSE;
@@ -157,7 +159,7 @@ class CodexQuery {
         process.h=pi.hProcess;Handle thread;thread.h=pi.hThread;
         if(!AssignProcessToJobObject(job.h,process.h) || ResumeThread(thread.h)==static_cast<DWORD>(-1))return L"无法运行查询进程";
         stage=1;deadline=GetTickCount64()+45000;
-        if(!Send("{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"trafficmonitor_codex_quota\",\"version\":\"1.5.4\"}}}\n"))return L"初始化通信失败";
+        if(!Send("{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"trafficmonitor_codex_quota\",\"version\":\"1.5.5\"}}}\n"))return L"初始化通信失败";
         return nullptr;
     }
     std::optional<QueryResult> Receive(const Json& message){
@@ -231,6 +233,8 @@ class Plugin:public ITMPlugin {
     Poll codexPoll{Refresh()},agyPoll{AgyRefresh()};
     std::string agyProject;
     bool showUsed=ShowUsed(),agyEnabled=AgyEnabled();
+    // TrafficMonitor caches the item pointers once per plugin load.
+    const int registeredItemCount=agyEnabled?ItemCount:ItemsPerView;
     COLORREF textColor=RGB(0,0,0);bool hasColor=false;
 
     static void CALLBACK QueryCodex(PTP_CALLBACK_INSTANCE instance,void* context){
@@ -315,7 +319,7 @@ class Plugin:public ITMPlugin {
     }
 public:
     Plugin(){Diagnostic("plugin_loaded");}
-    IPluginItem* GetItem(int n)override{return n>=0 && n<ItemCount?&items[n]:nullptr;}
+    IPluginItem* GetItem(int n)override{return n>=0 && n<registeredItemCount?&items[n]:nullptr;}
     void DataRequired()override{
         std::lock_guard<std::mutex> g(lock);
         const auto now=GetTickCount64();
@@ -334,7 +338,7 @@ public:
             L"\n"+ValueLocked(poll,selected,window,true,now);
     }
     void OnExtenedInfo(ExtendedInfoIndex index,const wchar_t* data)override{if(index==EI_VALUE_TEXT_COLOR && data){std::lock_guard<std::mutex> g(lock);textColor=wcstoul(data,nullptr,10);hasColor=true;}}
-    const wchar_t* GetInfo(PluginInfoIndex n)override{switch(n){case TMI_NAME:return L"Codex Quota";case TMI_DESCRIPTION:return L"Codex 和 Antigravity 账号额度与重置倒计时";case TMI_AUTHOR:return L"CodexQuota contributors";case TMI_COPYRIGHT:return L"MIT (original code)";case TMI_VERSION:return L"1.5.4";case TMI_URL:return L"https://learn.chatgpt.com/docs/app-server";default:return L"";}}
+    const wchar_t* GetInfo(PluginInfoIndex n)override{switch(n){case TMI_NAME:return L"Codex Quota";case TMI_DESCRIPTION:return L"Codex 和 Antigravity 账号额度与重置倒计时";case TMI_AUTHOR:return L"CodexQuota contributors";case TMI_COPYRIGHT:return L"MIT (original code)";case TMI_VERSION:return L"1.5.5";case TMI_URL:return L"https://learn.chatgpt.com/docs/app-server";default:return L"";}}
     const wchar_t* GetTooltipInfo()override{
         thread_local std::wstring text;std::lock_guard<std::mutex> g(lock);text.clear();
         const auto now=_time64(nullptr);
