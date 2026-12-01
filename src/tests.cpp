@@ -6,6 +6,7 @@
 #include <fstream>
 #include <thread>
 #include "Quota.h"
+#include "PollInterval.h"
 #include "AgyWeb.h"
 #include "Rendering.h"
 #include "Diagnostics.h"
@@ -38,16 +39,29 @@ static void Settings(ITMPlugin* p){
     auto registeredAgy=p->GetItem(6);
     for(int test=0;test<4;++test){
         std::thread driver([&]{HWND dialog=nullptr;for(int i=0;i<200 && !dialog;++i){dialog=OwnWindow(L"Codex Quota 设置");Sleep(25);}if(!dialog)ExitProcess(20);ShowWindow(dialog,SW_HIDE);
-            RECT area{};GetClientRect(dialog,&area);for(int id:{100,101,102,104,105,IDOK,IDCANCEL}){auto child=GetDlgItem(dialog,id);RECT r{};GetWindowRect(child,&r);MapWindowPoints(nullptr,dialog,reinterpret_cast<POINT*>(&r),2);assert(child && r.right<=area.right && r.bottom<=area.bottom);}
+            RECT area{};GetClientRect(dialog,&area);for(int id:{100,101,102,104,105,106,107,108,IDOK,IDCANCEL}){auto child=GetDlgItem(dialog,id);RECT r{};GetWindowRect(child,&r);MapWindowPoints(nullptr,dialog,reinterpret_cast<POINT*>(&r),2);assert(child && r.right<=area.right && r.bottom<=area.bottom);}
             bool mins=test%2;SendDlgItemMessageW(dialog,104,CB_SETCURSEL,mins?1:0,0);SendDlgItemMessageW(dialog,101,CB_SETCURSEL,mins?1:0,0);
             if(test==0)assert((IsDlgButtonChecked(dialog,105)==BST_CHECKED)==(registeredAgy!=nullptr));
             CheckDlgButton(dialog,105,mins?BST_CHECKED:BST_UNCHECKED);
-            if(test>=2){SetDlgItemTextW(dialog,100,mins?L"31":L"4");PostMessageW(dialog,WM_COMMAND,IDOK,0);HWND warning=nullptr;for(int i=0;i<200 && !warning;++i){warning=OwnWindow(L"查询间隔");Sleep(25);}if(!warning)ExitProcess(21);PostMessageW(warning,WM_CLOSE,0,0);for(int i=0;i<200 && IsWindow(warning);++i)Sleep(25);if(IsWindow(warning))ExitProcess(22);}
+            if(test){
+                assert(GetDlgItemInt(dialog,106,nullptr,FALSE)==(mins?9u:17u));
+                assert(SendDlgItemMessageW(dialog,107,CB_GETCURSEL,0,0)==(mins?1:0));
+                assert(IsDlgButtonChecked(dialog,108)==(mins?BST_CHECKED:BST_UNCHECKED));
+            }
+            SendDlgItemMessageW(dialog,107,CB_SETCURSEL,mins?0:1,0);
+            SetDlgItemInt(dialog,106,mins?17:9,FALSE);
+            CheckDlgButton(dialog,108,mins?BST_UNCHECKED:BST_CHECKED);
+            SetDlgItemInt(dialog,100,mins?30:5,FALSE);
+            if(test>=2){SetDlgItemTextW(dialog,100,mins?L"31":L"4");}else{SetDlgItemTextW(dialog,106,mins?L"4":L"31");}
+            {PostMessageW(dialog,WM_COMMAND,IDOK,0);HWND warning=nullptr;for(int i=0;i<200 && !warning;++i){warning=OwnWindow(L"查询间隔");Sleep(25);}if(!warning)ExitProcess(21);PostMessageW(warning,WM_CLOSE,0,0);for(int i=0;i<200 && IsWindow(warning);++i)Sleep(25);if(IsWindow(warning))ExitProcess(22);}
+            SetDlgItemInt(dialog,106,mins?17:9,FALSE);
             SetDlgItemTextW(dialog,100,mins?L"30":L"5");PostMessageW(dialog,WM_COMMAND,IDOK,0);
         });
         auto result=p->ShowOptionsDialog(nullptr);driver.join();assert(result==ITMPlugin::OR_OPTION_CHANGED);
         wchar_t env[32768]{};GetEnvironmentVariableW(L"APPDATA",env,32768);auto ini=std::wstring(env)+L"/TrafficMonitor/CodexQuota.ini";assert(GetPrivateProfileIntW(L"CodexQuota",L"RefreshSeconds",0,ini.c_str())==(test%2?1800u:5u));assert(GetPrivateProfileIntW(L"CodexQuota",L"ShowUsed",99,ini.c_str())==(test%2?1u:0u));
         assert(GetPrivateProfileIntW(L"CodexQuota",L"AgyEnabled",99,ini.c_str())==(test%2?1u:0u));
+        assert(GetPrivateProfileIntW(L"CodexQuota",L"AgyRefreshSeconds",0,ini.c_str())==(test%2?17u:540u));
+        assert(GetPrivateProfileIntW(L"CodexQuota",L"AgyJitter",99,ini.c_str())==(test%2?0u:1u));
         std::wstring tooltip=p->GetTooltipInfo();
         assert(std::count(tooltip.begin(),tooltip.end(),L'\n')==(test%2?5:1));
         if(test%2)assert(tooltip.substr(tooltip.find(L"\nagy Gemini 5h:"))==
@@ -172,6 +186,18 @@ static void CheckRegisteredItems(ITMPlugin* p,int count){
 int wmain(int argc,wchar_t** argv){
     if(argc<2)return 2;
     if(std::wstring_view(argv[1])==L"app-server")return MockAppServer();
+    std::mt19937 random(42);
+    for(unsigned seconds:{5u,17u,300u,1800u}){
+        const auto base=seconds*1000;
+        assert(PollDelayMs(seconds,false,random)==base);
+        bool varied=false;
+        for(int i=0;i<200;++i){
+            const auto delay=PollDelayMs(seconds,true,random);
+            assert(delay>=5000 && delay<=1800000 && delay>=base-base/10 && delay<=base+base/10);
+            if(delay!=base)varied=true;
+        }
+        assert(varied);
+    }
     auto errorSummary=RpcErrorSummary(Json{{"code",-32000},{"message","401 auth token secret-test-value"}});
     assert(errorSummary["rpc_code"]==-32000 && errorSummary.dump().find("secret-test-value")==std::string::npos);
     assert(errorSummary["error_tags"].size()==3);
@@ -226,7 +252,7 @@ int wmain(int argc,wchar_t** argv){
     int registeredCount=p->GetItem(6)?ItemCount:ItemsPerView;
     if(argc==2)assert(registeredCount==ItemsPerView);
     CheckRegisteredItems(p,registeredCount);
-    assert(std::wstring(p->GetInfo(ITMPlugin::TMI_VERSION))==L"1.7.0");
+    assert(std::wstring(p->GetInfo(ITMPlugin::TMI_VERSION))==L"1.7.1");
     assert(std::wstring(p->GetCommandName(0))==L"立即刷新额度");
     if(argc>2 && std::wstring(argv[2])==L"--settings")Settings(p);
     else if(argc>2 && (std::wstring(argv[2])==L"--live" || std::wstring(argv[2])==L"--live-switch")){

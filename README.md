@@ -1,4 +1,4 @@
-# Codex Quota 1.7.0
+# Codex Quota 1.7.1
 
 TrafficMonitor 原生插件，显示已登录的 Codex 和 Antigravity (agy) 账号的真实额度。Codex 额度仍通过本地 app-server 读取。
 
@@ -20,14 +20,14 @@ Gemini 和 Claude/GPT 的 `5h` 和 `week` 都为蓝色，冒号、数字和倒�
 实际使用量超过 80% 为黄底，超过 90% 为红底，两种告警的数字与百分号均为白色。两组的窗口名在黄底使用深蓝，在红底使用浅蓝。Codex 正常数值使用主题色。
 
 阈值使用未取整的数值，因此实际 90.1% 会显示整数 90% 并呈红底。失效、缺失或已到重置时刻的数据不触发告警。
-Codex 查询间隔可选 5–1800 秒或 1–30 分钟，默认 60 秒。agy 通过 `AgyRefreshSeconds` 单独设置，默认 300 秒，范围为 120–1800 秒。插件菜单的“立即刷新额度”会触发两者刷新。
+Codex 与 agy 均可在插件设置中独立填写 5–1800 秒或 1–30 分钟。Codex 默认 60 秒，agy 默认 300 秒。插件菜单的“立即刷新额度”会触发两者刷新。
 设置保存于 `%APPDATA%/TrafficMonitor/CodexQuota.ini`。显示模式对两个来源生效。
 
 ## Antigravity (agy)
 
 1. 在插件选项勾选「启用 agy 网页主动同步（Firefox）」，然后从插件菜单点「登录 agy 后台 Firefox」。
 2. 首次设置会打开一个专用 Firefox 窗口。可以先在其中的 Firefox 同步设置登录自己的 Mozilla 账户；已启用密码同步的用户可用 Firefox 自动填写 Google 登录。登录 Antigravity，看到官网主页后，关闭专用窗口。
-3. 此后 TrafficMonitor 按 `AgyRefreshSeconds` 定时启动无界面 Firefox，在官网的模型菜单展开 View Usage，读取 Gemini、Claude/GPT 各自的 5h 和周额度。每轮读取完成后，辅助程序和专用浏览器进程退出。可以完全关闭日常 Firefox。默认间隔为 300 秒，范围为 120–1800 秒。「立即刷新额度」可手动触发。
+3. 此后 TrafficMonitor 按 `AgyRefreshSeconds` 定时启动无界面 Firefox，在官网的模型菜单展开 View Usage，读取 Gemini、Claude/GPT 各自的 5h 和周额度。每轮读取完成后，辅助程序和专用浏览器进程退出。可以完全关闭日常 Firefox。可勾选「agy 查询间隔随机波动（±10%）」；默认关闭（`AgyJitter=0`）。每轮完成后独立抽取下一轮等待时间，始终限制在 5 秒至 30 分钟。例如设置 5 分钟时，等待时间为 4 分 30 秒至 5 分 30 秒。「立即刷新额度」可手动触发。
 4. 登录失效时显示 `LOGIN`，从同一个插件菜单重新登录即可。`PAGE` 表示额度面板未返回完整数据，`CHECK` 表示浏览器或网络未及时完成查询，`FIREFOX` 表示未找到 Firefox。停用 agy 会取消正在运行的后台查询。重启 TrafficMonitor 后更新显示列表。
 
 专用配置位于 `%LOCALAPPDATA%/TrafficMonitor/AgyWeb/FirefoxProfile`，Google 会话由 Firefox 保存。插件通过 Firefox 的本机 WebDriver BiDi 操作官网界面，快照写入同目录上一级的 `usage.json`。登录窗口使用 Firefox 自己的交互式登录。新版运行只需 DLL、同包的 AgyWebSync.exe 和已安装的 Firefox。1.6.2 的同步页可关闭，旧 Tampermonkey 脚本可停用。
